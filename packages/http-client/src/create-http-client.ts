@@ -285,7 +285,12 @@ function parseDownloadFilename(header: string | null): string | undefined {
 }
 
 function sanitizeDownloadFilename(raw: string): string | undefined {
-  const withoutControls = raw.replace(/[\u0000-\u001f\u007f]/g, '');
+  let withoutControls = '';
+  for (const character of raw) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code <= 0x1f || code === 0x7f) continue;
+    withoutControls += character;
+  }
   const base = withoutControls.split(/[\\/]/).pop() ?? '';
   const trimmed = base.trim();
   if (!trimmed || trimmed === '.' || trimmed === '..') {
