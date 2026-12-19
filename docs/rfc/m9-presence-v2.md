@@ -245,6 +245,9 @@ presence 只读写自己 schema，不落 platform 安全基线子树；但 **M9 
 - **【重点】导出 / 看板聚合读 forms 填报值不得越过 forms 数据范围门**（§9 C 项 / C1）：`presence:board:view` 只授权
   presence 自有列；forms 选填字段的读取与导出必须逐 subject 过 `forms:presence-definition:view` + record 数据范围。
   M9-2（登记聚合读）与 M9-4（导出）的 security-reviewer 必须专门核这条越权外发面。
+  **2026-12-19 勘误/评审确认**：本段中「必须逐 subject 过 `forms:presence-definition:view` + record 数据范围」的表述为笔误；记录值/导出字段的权限门是
+  `forms:record:view` + 该记录 slot 的 `dataType` 数据范围（以 §9-C、§7 与现有 `FormsService.getRecordById`
+  实现为准）；`forms:presence-definition:view` 仅用于定义模板。
 - `presence.status.changed` payload 放宽为开放字符串**不得夹带敏感值**（延续最小披露；附 `statusLabel` 属展示信息，非敏感）。
 
 ## 14. 本期做 / 预留 / 不做

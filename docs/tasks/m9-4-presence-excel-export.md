@@ -5,8 +5,10 @@
 - 里程碑：M9（在位状态 v2，RFC `docs/rfc/m9-presence-v2.md` Accepted）
 - 切片：M9-4（RFC §16），依赖 **M9-3b 已合并 `b45d319`**（PR #39；M9-3a 的 web 回归窗口已关闭），
   以及已合并的 M9-1 / M9-2。实现从包含 `b45d319` 的 main 切分支，不基于本任务包落稿分支改代码。
-- 任务包状态：首稿，2026-12-19（同日按依赖复审意见修订）。**xlsx 选型偏差/版本尚待评审确认**
-  （见 §0「选型偏差声明」）；旧 4.1.1 审查结论已过期。确认前不得把任何候选写成已批准选型，也不得修改 RFC。
+- 任务包状态：**评审通过 / 已确认（2026-12-19，按推荐口径）**；同日按依赖复审意见修订。xlsx 选型按
+  §0「选型偏差声明」**批准 `write-excel-file` 为首选库族**（精确版本待实施第一步依赖复审后锁定；旧
+  4.1.1 审查结论已过期，见 research addendum）；记录值权限口径已确认（见 §0 与
+  `docs/rfc/m9-presence-v2.md` §13 勘误）。
 - **安全敏感**：新增「看板基础列 + forms 填报值」的导出外发面，并新增 forms 的批量读取路径。
   RFC §13 / §15-9 指定 M9-4 合并前必须过 **security-reviewer**；未通过或 Major 未关闭前不得合并。
 - 交付形态：`feat/m9-4-presence-excel-export` 分支 + PR；PR 必须贴 §4.1 的命令结果、§4.3 的还原度结论、
@@ -34,12 +36,14 @@ xlsx，前端只负责选择列、发起下载、展示错误。导出必须天�
 
 ### 对 RFC 的实现决策（评审按此口径）
 
-- **D-1（选型/版本待确认）**：执行规格以 `write-excel-file` 当前 4.1.x 为候选（≥4.1.18，2026-12-19
-  latest 4.1.20），从 `write-excel-file/node` 导入并调用 `.toBuffer()`；4.1.1 的旧审查已过期，不得再据此
-  锁定。4.1.20 的直接运行时依赖是 `fflate` + `archiver-node`（不再只有 `fflate`）。它仍是 RFC §5.4
-  「`exceljs` 或等价 MIT/Apache 库」的等价替代**候选**，**不是已拍板结论，也没有已批准版本**；实施前按
-  §0 重做依赖复审、回填并锁定精确版本。依据：`docs/research/xlsx-dependency-evaluation.md` 的
-  2026-12-19「补充复审（addendum）」（`:118-169`）。
+- **D-1（选型确认，2026-12-19）**：**评审通过 / 已确认（按推荐口径）**：批准 `write-excel-file` 作为首选
+  库族；当前 4.1.x（≥4.1.18，2026-12-19 latest 4.1.20）作为执行版本线，从 `write-excel-file/node` 导入并
+  调用 `.toBuffer()`。4.1.1 的旧审查已过期，不得再据此锁定；4.1.20 的直接运行时依赖是 `fflate` +
+  `archiver-node`（不再只有 `fflate`）。它是 RFC §5.4「`exceljs` 或等价 MIT/Apache 库」的**已确认**
+  等价替代；但**不是 4.1.20 已批准锁版**：实施第一步仍须按 §2.9 重做当前版本完整依赖复审并锁定精确
+  版本，复审/基准/安全不通过则回退 `exceljs@4.4.0` 重新评审。依据：
+  `docs/research/xlsx-dependency-evaluation.md` 的 2026-12-19「补充复审（addendum）」（`:118-171`）及
+  文末 2026-12-19 决定。
 - **D-2（端点与权限）**：新增 `GET /api/presence/board/export`，挂在现有 `PresenceBoardController`
   （`/api/presence/board`）下。成功响应 `200`、xlsx 二进制；失败与现有 API 一样走统一 JSON 错误信封。
   只加 `@RequirePermissions(presencePermissions.boardView)`，**不新增权限点**，也不加 forms 权限 guard。
@@ -62,9 +66,10 @@ xlsx，前端只负责选择列、发起下载、展示错误。导出必须天�
   + 实时部门 `matchesScope`。presence 不在本地判断 forms 权限，不读 forms 表。
   `forms:presence-definition:view` 只授权定义模板的查看/配置，**不是记录值门**；读取记录值的门沿用
   M9-2 `getRecordById`（`forms.service.ts:370-386`）的 `forms:record:view` + data scope。
-  （RFC §13 `:245-247` 有一处写成 `forms:presence-definition:view + record 数据范围`；它与同 RFC §9-C
-  `:200-203`、§5.4 `:135-137`、§7 `:169` 和现有实现不一致，本任务包按 §9-C / 现有记录门执行，请评审确认
-  这一口径纠偏。）
+  （RFC §13 原句 `:245-246` 曾写成 `forms:presence-definition:view + record 数据范围`；它与同 RFC §9-C
+  `:200-203`、§5.4 `:135-137`、§7 `:169` 和现有实现不一致。2026-12-19 已在该 RFC §13 的 `:248-250`
+  追加勘误并确认：本任务包按 §9-C / 现有 `getRecordById` 的记录门执行；**已确认（见 M9 RFC §13 勘误）**，
+  `forms:presence-definition:view` 仅用于定义模板。）
 - **D-5（逐条门、非全局门）**：`forms:record:view` 缺失时不返回 403、不阻塞基础列导出，而是适配器把
   forms 服务「缺权限」的 404 视作空集；某条记录不存在、subject 不在 forms 范围、slot 未知或与看板行
   关联不一致时，该行的填报值留空。非 404 的 forms/数据库错误不吞，整次导出失败（JSON 500、不落成功审计、
@@ -100,7 +105,7 @@ xlsx，前端只负责选择列、发起下载、展示错误。导出必须天�
 - **D-10（无 DDL / 无新权限）**：presence 与 forms 均无新表、无迁移、无 `db:generate`、无枚举/权限/seed/
   manifest 改动；`getBoard` 的响应、`getRecordById` 的 HTTP 语义与现有权限模型不变。
 
-### 选型偏差声明 / 待评审确认（合并前硬前置）
+### 选型偏差声明与记录门口径（评审通过 / 已确认，2026-12-19，按推荐口径）
 
 - **现状（2026-12-19 复核；旧证据过期）**：`docs/rfc/m9-presence-v2.md` §5.4（`:128-138`）的预设仍是
   `exceljs`。原报告 2026-07-10 的「唯一推荐 `write-excel-file@4.1.1`」只对当时版本成立，**现已过期**：
@@ -108,15 +113,17 @@ xlsx，前端只负责选择列、发起下载、展示错误。导出必须天�
   `archiver-node ^9.0.1`，所以“运行时仅依赖 `fflate`”只对 4.1.1 成立）；4.1.2 修文本等于
   `toString` / `constructor` 等对象原型键时的错误输出，4.1.4 修非法 XML 字符过滤，4.1.18 升级
   `archiver-node` 以修 `readdir-glob` 依赖安全问题。原报告文末已追加 **2026-12-19「补充复审
-  （addendum）」**（`:118-169`，含 npm registry latest 与 `write-excel-file@4.1.20` CHANGELOG 链接）；
-  本任务包以该 addendum 为当前事实，不把旧结论当现行结论，也不修改 RFC。
-- **请评审确认**：接受 **当前 `write-excel-file` 4.1.x（≥4.1.18，2026-12-19 latest 4.1.20）** 作为
-  RFC 所称「exceljs 或等价 MIT/Apache 许可库」的等价替代候选；这仍是候选、**尚未批准**，也不预先
-  锁定 4.1.20。实施第一步必须按 addendum 重做当前版本的完整依赖链/许可/audit/Node 22/回归/多列
-  基准审查，通过后才可安装并在 PR、`verification-log` 回填**精确版本**、确认人、日期与链接；未回填前
-  不得合并。完整依赖链包含 `archiver-node@9.0.1` 及其传递闭包，不能用“只有 `fflate`”论证。
+  （addendum）」**（`:118-171`，含 npm registry latest、`write-excel-file@4.1.20` CHANGELOG 链接与
+  文末 2026-12-19 决定）；本任务包以该 addendum 为当前事实，不把旧结论当现行结论。RFC §5.4 的原始
+  预设文字保留（不静默改写），等价替代结论按本任务包与 addendum 记录。
+- **选型评审结论（2026-12-19，评审通过 / 已确认，按推荐口径）**：批准 `write-excel-file` 作为**首选
+  库族**；当前 `write-excel-file` 4.1.x（≥4.1.18，2026-12-19 latest 4.1.20）作为执行版本线。
+  **4.1.20 只是 2026-12-19 的候选版本，不是已批准锁版**。实施第一步仍必须按 addendum 与 §2.9 对当前
+  候选精确版本重做完整依赖链/许可/audit/Node 22/回归/多列基准审查，通过后才可安装并锁定精确版本，并在
+  PR、`verification-log` 回填精确版本、确认人、日期与链接。完整依赖链包含 `archiver-node@9.0.1` 及其
+  传递闭包，不能用“只有 `fflate`”论证。
 - **回退 `exceljs@4.4.0` 的条件（任一触发即停下重评，不能带病上线）**：
-  1. RFC 责任人/评审不接受上述等价替代，或当前候选版本的依赖复审未通过；
+  1. 实施前当前版本的依赖复审、基准或安全审查未通过，或 2026-12-19 的确认结论被评审变更；
   2. Node 22 的 CI、类型检查、构建或生产 Docker 中该候选版本不可用/打包失败（注意
      `archiver-node@9.0.1` 自己要求 Node `>=20`）；
   3. §4.4 的多列/长文本 10,000 行基准出现 OOM、超过评审使用的同步预算（建议触发线：10k 场景单次 >10s 或
@@ -127,11 +134,13 @@ xlsx，前端只负责选择列、发起下载、展示错误。导出必须天�
 - **回退边界**：只替换工作簿写入适配（`presence-board-export.workbook.ts` 的库调用、依赖、锁文件、
   基准和选型记录）；端点、查询 DTO、列语义、授权/审计/表单门、响应头、前端和测试场景不变。若改用
   ExcelJS 的 streaming writer，需要重新评审同步响应实现与内存/流式边界；不得在本切片里顺手引入
-  异步任务系统。回退后重新做依赖/基准核验与安全评审，不改写本任务包的未决状态为已确认。
-- **另一个评审确认点（非选型）**：D-4 引用的 RFC §13 `:245-247` 措辞（`forms:presence-definition:view`
-  + record 数据范围）与 §9-C、现有 `getRecordById` 实现不一致；本任务包按 §9-C 的**记录门**
-  `forms:record:view` 设计，请文档 owner / security-reviewer 在评审中确认该口径。若结论是还必须额外
-  要求 `forms:presence-definition:view`，应先改 RFC 与本任务包再实现，不能带歧义上线。
+  异步任务系统。回退后重新做依赖/基准核验与安全评审，并按新的评审结论更新选型状态，不把回退预案当作
+  已批准锁版。
+- **记录门口径（2026-12-19 已确认，见 M9 RFC §13 勘误）**：RFC §13 原句 `:245-246` 的
+  `forms:presence-definition:view` 是笔误（历史原文保留不重写）；同日已在该 RFC §13 `:248-250` 追加
+  勘误并确认：记录值/导出字段的权限门是 **`forms:record:view` + 该记录 slot 的 dataType 数据范围 +
+  实时部门 `matchesScope`**（对齐 §9-C、§7 与现有 `getRecordById`）；`forms:presence-definition:view`
+  仅用于定义模板。security-reviewer 仍须按此门专门核查越权外发面，但该口径已确认、无未决歧义。
 
 ### 本切片不做（越界即打回）
 
@@ -158,10 +167,12 @@ xlsx，前端只负责选择列、发起下载、展示错误。导出必须天�
    §5（`:194-213` 哪些变更需要文档审查；本切片引入关键依赖必须留痕）。
 2. `docs/rfc/m9-presence-v2.md`：**§5.4（`:128-138`）导出范围/实现落点/依赖选型/forms 门**；§7（`:162-173`）
    权限；§9（`:187-203`，尤其 C 项 `:200-203`）；§10（`:205-209`）审计；§12（`:219-231`）测试；§13
-   （`:233-248`，M9-4 的 security-reviewer 重点）；§15-7/9（`:265-284`）；§16 M9-4 行（`:286-298`）。
+   （`:233-251`，M9-4 的 security-reviewer 重点；`:248-250` 为 2026-12-19 记录门勘误）；§15-7/9
+   （`:268-287`）；§16 M9-4 行（`:289-301`）。
 3. `docs/research/xlsx-dependency-evaluation.md`：原 2026-07-10 审查（`:1-114`）是历史证据；**以文末
-   2026-12-19「补充复审（addendum）」（`:118-169`）为当前依据**。4.1.1 的结论已过期；当前候选是
-   `write-excel-file` 4.1.x（≥4.1.18，latest 4.1.20），实施前必须重做依赖复审并锁定精确版本。
+   2026-12-19「补充复审（addendum）」（`:118-171`，含文末 2026-12-19 决定）为当前依据**。4.1.1 的
+   结论已过期；已批准 `write-excel-file` 4.1.x（≥4.1.18，latest 4.1.20 为候选版本）作为首选库族，
+   精确版本仍须在实施第一步重做依赖复审后锁定（不通过回退 `exceljs@4.4.0`）。
 4. `docs/foundation-progress.md`：总览 M9 状态（`:27`）、当前下一步（`:195-204`）、§6.6 切片表（`:342-352`）、
    §7 已知 follow-up（`:360-417`，特别别把已有遗留当成本切片范围）。
 5. `docs/security-baseline.md`：§5.1-5.3（`:196-275`，权限/后端校验/数据范围）；§6 审计（`:277-316`）；
@@ -799,11 +810,13 @@ return result;
   PR/verification-log。
 - A5：真实按钮/接口接线保留，不以演示数据或假下载按钮代替。
 
-### 2.9 依赖、锁文件与供应链（按 2026-12-19 复审修订）
+### 2.9 依赖、锁文件与供应链（按 2026-12-19 复审与确认修订）
 
-- **候选与版本门槛**：4.1.1 的旧审查已过期，**不得安装或锁定 4.1.1**；当前候选是 `write-excel-file`
-  4.1.x，**≥4.1.18，截至 2026-12-19 的 latest 为 4.1.20**，但尚未批准、未锁定。完整事实与来源见
-  `docs/research/xlsx-dependency-evaluation.md` 的「补充复审（addendum，2026-12-19）」（`:118-169`）。
+- **首选库族与版本门槛（2026-12-19 已确认）**：4.1.1 的旧审查已过期，**不得安装或锁定 4.1.1**；
+  `write-excel-file` 已批准为首选库族；当前版本线是 4.1.x，**≥4.1.18，截至 2026-12-19 的 latest 为
+  4.1.20**（4.1.20 仍是候选版本，不是已批准锁版）。完整事实与来源见
+  `docs/research/xlsx-dependency-evaluation.md` 的「补充复审（addendum，2026-12-19）」（`:118-171`，含
+  文末 2026-12-19 决定）。
   `write-excel-file@4.1.20` 的直接运行时依赖是 `fflate ^0.8.4` **和** `archiver-node ^9.0.1`；
   `archiver-node@9.0.1`（MIT，`engines.node >=20`）还带 `async`、`is-stream`、`tar-stream`、
   `zip-stream`、`buffer-crc32`、`readdir-glob`、`normalize-path`、`readable-stream` 等直接依赖。
@@ -816,14 +829,15 @@ return result;
 - 当前 `pnpm-lock.yaml` 没有 `write-excel-file` / `exceljs` / `xlsx` / `fflate` 直接引用（落稿已核）。
   只有复审通过才在 `modules/presence/api` 加**精确**运行时依赖（不加 `^`/`~`，不用 CDN tarball）；
   不得顺手引入 `exceljs`、`xlsx@0.18.5`、`xlsx-populate` 或任何其他候选。示例（尖括号必须用回填的
-  精确版本替换；4.1.20 只是 2026-12-19 的 latest，不是已批准值）：
+  精确版本替换；4.1.20 只是 2026-12-19 的 latest，不是已批准锁版）：
 
   ```bash
   pnpm --filter @work/presence-api add --save-exact write-excel-file@<复审通过并回填的精确版本>
   ```
 
 - 为在真实生成物上解包断言，`modules/presence/api` 与 `apps/gateway-api` 的 devDependencies 显式加
-  `fflate` 的精确版本（当前 0.8.4，与最终候选的 `^0.8.4` 兼容；以最终锁文件解析并用 `pnpm why` 复核）。
+  `fflate` 的精确版本（当前 0.8.4，与已确认库族的当前版本线 `^0.8.4` 兼容；以最终锁文件解析并用
+  `pnpm why` 复核）。
   只用于 e2e/单测解包，不进入生产依赖；不要让前端或生产代码 import 它。若改用等价的无新增依赖 ZIP
   reader，须在 PR 说明并同样审。推荐显式 `fflate`：
 
@@ -892,7 +906,7 @@ return result;
    回退结论有证据。
 10. **模块边界/DDL**：presence 源码无 forms import、无 `forms.*` SQL、无跨 schema join；gateway 适配器
     只有薄映射；无新 HTTP forms 路由；无新迁移/表/权限/seed；`getRecordById` 的 404 语义仍保留。
-11. **依赖**：偏差有评审确认记录；旧 4.1.1 证据未被当作现行结论；当前 4.1.x 候选的**精确版本**、
+11. **依赖**：偏差已于 2026-12-19 评审通过 / 确认；旧 4.1.1 证据未被当作现行结论；当前 4.1.x 的**精确版本**、
     完整传递闭包（含 `archiver-node` 与 `readdir-glob`）、完整性/许可/供应链/Node22 核验记录齐全，
     无 install script/漏洞未处置；没有直接/间接引入未经审查的 `xlsx`/`exceljs` 版本。
 12. **回归**：现有看板、登记、取消、通知、`PresenceSection` 测试不改断言仍绿；`http-client` 既有 JSON/
@@ -1288,8 +1302,10 @@ service 单测（伪端口只返回部分记录）证明。e2e 必须覆盖的�
   5k×(7+20)、10k×(7+8) 与 10k 近预算长文本），逐例记录实测 payload bytes、三次中位耗时、RSS 增量、
   xlsx 字节数；`pnpm docker:build` 成功。触发 §0 任一回退条件 → 不合并，转 ExcelJS 回退评审并把结论
   写进 verification-log（不得把未验证的估算写成事实）。
-- PR 中写明 xlsx 替代候选的**精确版本、复审确认人与日期、来源/CHANGELOG 链接、完整闭包结论**；
-  未确认时写“未确认”，不得默认为通过，也不得再引用 4.1.1 旧审查作为当前证据。
+- PR 中写明 2026-12-19 已确认的选型结论（`write-excel-file` 首选库族；精确版本以实施前复审为准，
+  不能把 4.1.20 写成已批准锁版），并附实施第一步对**实际锁定精确版本**的复审结果、确认/记录人与日期、
+  来源/CHANGELOG 链接、完整闭包结论；未完成该复审/锁版前不得写成已批准锁版，也不得再引用 4.1.1
+  旧审查作为当前证据。
 
 ### 4.5 security-reviewer
 
@@ -1328,10 +1344,10 @@ e2e、行/列/单元格/聚合字节上限用例（含单条近 256KiB、跨块�
    `test:e2e` 枚举 11→12；PG 用例 passed 非 skipped）；`pnpm verify`、`pnpm verify:full`、
    `pnpm docker:build` 全绿。若本地环境无法执行某条，按 `docs/development-workflow.md` §2 写出
    失败原因/替代检查/须补跑的环境，合并前以 Node 22 CI 的完整运行结果为准。
-8. xlsx 替代候选（当前 4.1.x，≥4.1.18，2026-12-19 latest 4.1.20）经**按当前版本重做的依赖复审**并
-   确认、回填精确锁定版本；旧 4.1.1 结论未被沿用；锁文件/供应链核验（audit/licenses/why/frozen
-   install、`archiver-node`/`readdir-glob` 闭包）、Node 22 多列/长文本/近预算基准与 Docker 结果有记录；
-   回退条件未触发。
+8. 选型已按 2026-12-19 评审通过 / 确认：`write-excel-file` 为首选库族，当前版本线 4.1.x（≥4.1.18，
+   latest 4.1.20 为候选版本）；实施第一步仍须按 §2.9 对**实际锁定的精确版本**重做依赖复审并回填结果，
+   旧 4.1.1 结论未被沿用；锁文件/供应链核验（audit/licenses/why/frozen install、`archiver-node`/
+   `readdir-glob` 闭包）、Node 22 多列/长文本/近预算基准与 Docker 结果有记录；回退条件未触发。
 9. 还原度门禁 A 通过，B 结论与截图归档；无裸控件/硬编码色/emoji 图标。
 10. security-reviewer 独立评审通过且 Major 全关；§2.10 十二条有逐条证据。
 11. §7 文档全部更新；无 DDL/迁移/新权限点；§6 全部保持不变；diff 只含 §3 清单。
@@ -1358,8 +1374,8 @@ e2e、行/列/单元格/聚合字节上限用例（含单条近 256KiB、跨块�
 
 1. `docs/foundation-progress.md`：
    - 总览 M9 行（`:27`）与当前下一步（`:195-204`）：M9-4 的 Pending 改成 Done（PR 号/合并 SHA/日期），
-     仅剩 M9-5；§6.6 M9-4 行（`:351`）同步，写明选型是**经 2026-12-19 addendum 复审确认**的
-     `write-excel-file` 精确版本（候选 4.1.x ≥4.1.18，latest 4.1.20；记录确认人与日期）、
+     仅剩 M9-5；§6.6 M9-4 行（`:351`）同步，写明 2026-12-19 已确认 `write-excel-file` 为首选库族
+     （当前版本线 4.1.x ≥4.1.18，latest 4.1.20 为候选），并记录实施前依赖复审锁定的精确版本与日期、
      security-reviewer 通过、多列基准结论。旧 4.1.1 结论不得再写成已确认。
    - §7 追加本切片发现且显式留后续的 follow-up（不搭车修）：
      - `[Docs follow-up] docs/security-baseline.md §5.3 :267` 的「presence/board 仍按记录快照过滤」
@@ -1370,7 +1386,7 @@ e2e、行/列/单元格/聚合字节上限用例（含单条近 256KiB、跨块�
        本切片不做。
       - `[Docs follow-up] docs/research/README.md:42` 的 M9-4 索引摘要仍写“推荐
         write-excel-file@4.1.1”；本轮按评审要求只在研究报告末尾追加 2026-12-19 addendum 并更新本任务包，
-        未改该索引，后续文档收口时同步为“补充复审 / 候选待重审”。
+        未改该索引，后续文档收口时同步为“补充复审 / 已确认首选库族，精确版本待实施前复审锁定”。
 2. `docs/module-contract.md`：§5 路由清单加 `GET /api/presence/board/export` 及 query 语义；在 M9-3a 看板
    段后补一段：基础列随 `presence:board:view`，forms 动态列经 forms `forms:record:view` +
    `presence` data scope 逐记录门，缺权限留空/不生成动态列；行/列/单元格与 64 MiB 聚合文本预算及 413
@@ -1400,7 +1416,8 @@ e2e、行/列/单元格/聚合字节上限用例（含单条近 256KiB、跨块�
    （后端同步导出/可选列/forms 逐条门/审计/前端入口/security-reviewer）。
 7. 保留 `docs/research/xlsx-dependency-evaluation.md` 原 2026-07-10 审查记录，并引用已追加的
    2026-12-19「补充复审（addendum）」；不要把 4.1.1 旧结论改写成当前结论。当前精确版本/确认结论记在
-   PR、verification-log、foundation-progress。是否回写 RFC 由评审另行决定；本任务包不假装 RFC 已改。
+   PR、verification-log、foundation-progress。RFC §13 已按 2026-12-19 评审确认追加记录门勘误；RFC §5.4
+   的 xlsx 原始预设文字未静默改写，是否另做 RFC 文字修订由评审另行决定。
 
 ## 8. 提交规范
 
@@ -1413,7 +1430,8 @@ e2e、行/列/单元格/聚合字节上限用例（含单条近 256KiB、跨块�
   - `docs: record M9-4 export evidence and follow-ups`
 - 不提交 `node_modules`、`.env`、构建产物、临时基准脚本输出、未经审查的第三方源码；`pnpm-lock.yaml`
   必须随依赖变更提交，且只用 `pnpm install --frozen-lockfile` 可复现。
-- PR 描述必须包含：xlsx 当前候选/精确版本与 2026-12-19 addendum 的复审确认状态（未确认不能写成通过）、
+- PR 描述必须包含：2026-12-19 已确认的选型结论（`write-excel-file` 首选库族，精确版本以实施前依赖复审
+  为准、不能把 4.1.20 写成已批准锁版）与 §2.9 复审/锁版结果、
   §2.10 安全核查的结论引用、
   §4.1 命令输出（尤其 e2e 枚举 11→12、PG 非 skip、新 web spec）、§4.4 的依赖/基准数据、§4.3 的 L2
   A/B 结论与截图、§7 的 follow-up 登记，以及「未做事项」声明。
