@@ -13,6 +13,8 @@
 > 两轮独立评审（需求/边界 + 安全/权限）与产品负责人逐项拍板后，本 RFC 才能转 Accepted；拍板项落入本文件 §17/§18 后再开 M10-1 任务包。
 >
 > **修订记录（2026-12-19，第 2 稿）**：按首轮独立评审意见修订——时区降为 P-4 待拍板（原 §18 既定约束撤出）；HR 保留员工基线（默认只看本人，不看他人）；提醒触发改为 `daily_deadlines`/`due_reminder_at` 确定性方案（lead 1–4/720、跨零点、tick 抖动/迟到）；新增 `daily_deadlines` 统一"当日死线"，改设置只对下一应报日生效；in-memory 调度默认列为必改；presence 新读方法显式按 `is_default` 排除缺省态（含历史缺省记录）并登记 M9 看板 follow-up；DTO 补 `currentIsLate` 与 `lateRevisions`；counts 与 `snapshot.expectedCount` 口径分离；不支持字段改为后端白名单拒绝；Nx 例外表述收紧为"仅 import `PlatformModule` 注入平台端口"。
+>
+> **修订记录（2026-12-19，第 3 稿）**：按 Codex 自动审查 P2 意见修订——① 懒物化 `daily_deadlines` **仅限当前业务日**；过去日期无持久化 deadline 行返回 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`（不按当前设置回推），调度只对已有行的昨天回溯；② 提交并发改为 `pg_advisory_xact_lock` 后检查/创建 header + 唯一键冲突有界重试为下一版本；新增 `report.daily_report_orphans` 孤儿台账、`report.daily.submit.orphaned` 审计告警、不自动重挂策略与并发/孤儿测试断言（两并发首次提交最终 1 header + 2 versions，无孤儿、无 500）。业务表由 7 增至 8。
 
 ## 1. 背景与目标
 
@@ -66,9 +68,9 @@ M10 的退出标准（`docs/foundation-blueprint.md` M10）："数据范围对�
 | --- | --- | --- | --- | --- |
 | D1 | 日报定义与填报值存哪 | 定义与值**全部留在 forms**：定义走 `forms.form_definitions/form_fields`（`report.daily` 槽位），每次提交值走 forms append 记录（`form_records/form_record_values` 快照）；report 自己的 schema 只存"日报索引/版本指针、应报名单快照、设置、提醒去重账本"。**不复制填报值**。 | 在 report schema 自建 values 表（双写、绕过 forms 门） | 边界与安全上否决双写；未来 diff 通过版本 → forms record 快照实现。无需拍板（schema 隔离硬规则）。 |
 | D2 | 谁配置日报表单/怎么配 | 复用 forms `report.daily` 的定义 API：`GET/PUT /api/forms/definitions/report.daily`；查看=`forms:report-definition:view`，配置=`forms:report-definition:manage`（均已注册/seed）。report 不新增"定义管理"权限、不新增定义端点。 | 新增 report 侧定义代理/权限 | 无需拍板（M6 slot registry 已定）；产品"自定义日报表单是功能权限"由 `forms:report-definition:manage` 承载。 |
-| D3 | 一人一天几份、修订/覆盖 | **一份 header + 多版本**：`report.daily_reports` 唯一 `(enterprise_id, report_date, subject_id)`；每次提交新建一条 forms append 记录 + `daily_report_versions` 行并移动 current 指针；旧版本不覆盖（保留快照供未来 diff）。 | 一次提交后不可改；或原地更新 forms 记录丢失历史 | 采纳推荐；修订/迟交边界见 P-2。forms append 语义已具备，不能 upsert（会覆盖上次内容）。 |
+| D3 | 一人一天几份、修订/覆盖 | **一份 header + 多版本**：`report.daily_reports` 唯一 `(enterprise_id, report_date, subject_id)`；每次提交新建一条 forms append 记录 + `daily_report_versions` 行并移动 current 指针；旧版本不覆盖（保留快照供未来 diff）。 | 一次提交后不可改；或原地更新 forms 记录丢失历史 | 采纳推荐；修订/迟交边界见 P-2；首次并发/孤儿见 D13。forms append 语义已具备，不能 upsert（会覆盖上次内容）。 |
 | D4 | "在岗/应报"如何判定 | 在岗 = 该企业 active 员工在判定时刻**没有活跃的非缺省 presence 记录**（缺省态由 `presence.status_types.is_default` 识别，用 M9 RFC §18-② 的语义）；应报 = 在岗。名册来自 `PlatformEmployeeLookupPort.listEmployeesByScope`。**注意现状实现**：`getBoard` 目前把任何 active 记录都当非缺省，M10 新只读方法必须显式按 `is_default` 排除缺省记录（含历史缺省记录）；M9 看板不一致仅登记 follow-up，M10 不改看板。 | report 自存状态副本；或有记录即在岗 | 采纳推荐；需要 presence 一个只读方法（不暴露 label/remark）。见 §5.3、§11。 |
-| D5 | 日期、时区、迟交与补报 | 日期/截止按 **企业业务时区**（P-4 待拍板）的日历日计算；提交只由服务端取业务时区的"今天"；服务端按当日 `daily_deadlines` 行计算/冻结截止时刻与是否迟交；**不**信任客户端时间/日期/isLate。迟交允许但标记。补报历史日期建议不做（P-2）。 | 客户端传 reportDate；或按服务器本地时区；或在 P-4 选定其他业务时区/多时区；或允许任意补报 | 时区是 **P-4 的待拍板项**，不是既有约束（PRD/M9 无此约定；`docs/rfc/m4-presence-mvp.md` 只约定 UTC 存储 + 浏览器时区展示，不能替代业务日/截止时区）；实现用业务时区 + `Intl.DateTimeFormat(..., { timeZone })`/等价，不依赖进程 TZ。推荐值仅见 P-4。 |
+| D5 | 日期、时区、迟交与补报 | 日期/截止按 **企业业务时区**（P-4 待拍板）的日历日计算；提交只由服务端取业务时区的"今天"；服务端按当日 `daily_deadlines` 行计算/冻结截止时刻与是否迟交；**不**信任客户端时间/日期/isLate。迟交允许但标记。补报历史日期建议不做（P-2）。 | 客户端传 reportDate；或按服务器本地时区；或在 P-4 选定其他业务时区/多时区；或允许任意补报 | 时区是 **P-4 的待拍板项**，不是既有约束（PRD/M9 无此约定；`docs/rfc/m4-presence-mvp.md` 只约定 UTC 存储 + 浏览器时区展示，不能替代业务日/截止时区）；实现用业务时区 + `Intl.DateTimeFormat(..., { timeZone })`/等价，不依赖进程 TZ。推荐值仅见 P-4。`daily_deadlines` **只对当前业务日 ensure/物化**；过去日期无行 → 历史不可用（409），不得用当前设置回推。 |
 | D6 | 数据范围怎么用 | 直接调用 `PLATFORM_SCOPE_SERVICE.resolveScope(currentUser, 'report')`；按 scope 取实时名册并 `matchesScope` 过滤；`department_tree` 用平台展开的 `departmentIds`；`custom`/缺失由平台降级 self。**不接受**客户端传 scope/departmentIds。授权用**实时组织**（同 M9 看板），快照里的部门只用于展示/历史/提醒归属。 | 另建 report 自己的范围表；按记录快照部门授权 | 采纳推荐；多角色取最宽、HR 配置见 P-8/§7。 |
 | D7 | 新增哪些权限 | 【新增】`report:daily:view`（查看+汇总，范围由 `report` scope 控制，推荐不拆 summary 权限）、`report:daily-settings:manage`（日报设置）。【复用】`report:daily:create`、`forms:record:submit/view`、`forms:report-definition:view/manage`。【不启用】weekly 两项权限不进 active manifest/seed。 | 单独加 `report:daily-summary:view`；加 HR 专属权限 | 权限拆分见 P-7；权限码以 `<module>:<resource>:<action>` 命名（`docs/module-contract.md` §3）。 |
 | D8 | 汇总页如何展示正文 | 汇总接口**只返回元数据**（在岗/应报/已报/未报、版本、提交时间、是否迟交、reportId）；正文由单条详情接口按需读取，**分别**过 `forms:record:view` 与 `report` scope；无 forms 门时不给字段值（`contentAvailable:false`），但不影响 metadata。不在 M10 新增 forms 批量读端口。 | summary 内嵌全部正文（需要批量读/逐条 N+1）；仅给一个整页报表 | 采纳推荐；正文呈现见 P-13。安全上不因 `report:daily:view` 越权读 forms 字段。 |
@@ -76,6 +78,7 @@ M10 的退出标准（`docs/foundation-blueprint.md` M10）："数据范围对�
 | D10 | 跨模块读写的边界 | report 只 import 自己的 contract、`packages/*`、`@work/platform-contract`（shared）、`@work/platform-sdk`（web）。forms/presence/notification 一律通过 **report api 定义的出站端口** + **gateway host adapter** 调用其公开 service（沿 M9-2 `PresenceFormsLinkPort` 范式）。report 不读 `forms.*` / `presence.*` / `notification.*` 表、不 import 其内部实现。 | report 直接 import forms-contract / notification-contract 或注入其 service | 采纳推荐；gateway 里可 import 各方（composition scope 已允许）。**唯一 Nx 例外**：允许 `scope:report` 依赖 `scope:platform`，**仅为 import `PlatformModule` 以注入 `@work/platform-contract` 的端口**（`PLATFORM_SCOPE_SERVICE` / `PLATFORM_AUDIT_SERVICE` / `PLATFORM_EMPLOYEE_LOOKUP_SERVICE` / `PLATFORM_ORG_PORT`）；**不得** import 其他业务模块（forms/presence/notification 的 contract/api）或 `apps/platform-api/src` 内部路径。与 presence/forms 的现状一致。 |
 | D11 | 调度如何知道"有哪些企业" | 在 `@work/platform-contract` 的 `PlatformOrgPort` 新增**只读** `listActiveEnterpriseIds(): Promise<string[]>`（只返回 id）；report 的调度服务经 `PLATFORM_ORG_PORT` 调用。若否决，则退回"从 `report.daily_settings` 已有行枚举企业，管理员首次保存设置后生效"（体验差）。 | 读 platform schema；或把企业 id 写死/环境变量；或只在 settings 行上枚举 | 技术评审/安全评审重点（§11/§16 门禁）；属于平台读端口扩面，需同变更更新 `docs/security-baseline.md` 并过 security-reviewer。 |
 | D12 | 范围边界 | M10 不交付周报、git-diff、导出、审批联动、外部 IM、通用规则引擎、附件下载、补报；`report.weekly` 槽位/权限/事件保持预留；`report:weekly:*` 不进 seed。 | 扩入导出/附件等 | 除 P-11/P-12 外均为需求边界内的"不做"；实现切片越界即打回。 |
+| D13 | 首次提交并发 / 孤儿 | forms 记录先创建；随后 report 事务内先用 `pg_advisory_xact_lock`（key=`(enterprise_id, report_date, subject_id)`）串行化，再检查/创建 header 并追加 version；两并发首次提交最终 **1 header + 2 versions**（无 500/无孤儿），唯一键冲突回滚后携同一 `form_record_id` 有界重试为下一版本。forms 已建但 report 最终写失败 → 写 `report.daily_report_orphans` + 审计 `report.daily.submit.orphaned` + 告警日志；不自动重挂、不在汇总展示。 | 不得用 `SELECT ... FOR UPDATE` 锁不存在的 header；也可用 `INSERT ... ON CONFLICT DO NOTHING` + 锁已存在行再追加版本（等价方案）。靠唯一键失败直接报错会留孤儿+500，否决。 | 采纳推荐；见 §5.2/§6/§10/§12；需 PG 真并发测试与孤儿注入测试。 |
 
 ## 5. 能力设计
 
@@ -103,10 +106,14 @@ M10 的退出标准（`docs/foundation-blueprint.md` M10）："数据范围对�
 
 1. 请求只带 `{ definitionRevision, values }`；**不**接受 `subjectId` / `enterpriseId` / `submittedAt` / `isLate` / `reportDate`；subject 恒为 `request.currentUser.id`，企业恒为 `currentUser.enterpriseId`，日期由服务端按业务时区的"今天"决定（P-2 若允许补报再另议）。
 2. 服务层检查 `report:daily:create`（controller @RequirePermissions），并用 `report` scope 调 forms：经 gateway 适配器构造与 `request.currentUser` 一致的 `FormActorContext`（含 permissions），调用 `FormsService.createRecord({ slotKey: 'report.daily', subjectType: 'employee', subjectId: 本人, definitionRevision, values })`。forms 再执行自己的门：`forms:record:submit`、活跃槽位、定义 revision、subject 范围（`dataType: report`）、字段必填/类型/快照、附件仅绑定本人 staged 文件等。
-3. forms 成功返回 `recordId` 后，report 在一个事务里：锁/建 header（`SELECT ... FOR UPDATE` 或等价的串行化）、分配 `version_no = current+1`、插入 version 行、更新 header 的 current 指针/最近提交时间。唯一 `(enterprise_id, report_id, version_no)` 和 `(enterprise_id, form_record_id)` 兜底并发。
+3. **report 侧并发写入（初稿）**：forms 成功返回 `recordId` 后，report 在一个数据库事务里：先取**事务级 PostgreSQL advisory lock** `pg_advisory_xact_lock(hashtextextended('<enterpriseId>:<report_date>:<subjectId>', 0))`（等价的双 int4 key 亦可；同一 `(enterprise_id, report_date, subject_id)` 必须映射同一 key；事务提交/回滚自动释放），**不得用 `SELECT ... FOR UPDATE` 去锁尚不存在的 header**。持锁后读 header：不存在 → 插入 header（`current_version_no = 1`，`first_submitted_at/is_late` 取本版）；存在 → 计算 `version_no = current_version_no + 1`。插入 version 行（唯一 `(enterprise_id, report_id, version_no)` 与 `(enterprise_id, form_record_id)` 作数据库兜底），更新 header 的 `current_version_no` / `current_form_record_id` / `latest_submitted_at`（`first_*` 仅首版）。若仍遇到唯一键冲突（如锁键意外不一致/重试路径）：回滚后携带同一 `form_record_id` 有界重试（最多 3 次），重试时重新读 header 并**作为下一版本追加**；不得把唯一键冲突直接变成失败（重试耗尽则走第 5 条孤儿处理）。
 4. 再写审计 `report.daily.submit`、发 `report.daily.submitted` 事件。成功返回当前日报 DTO（含 versionNo、formRecordId、isLate、deadlineAt 等）。
-5. **部分失败**：forms 记录创建与 report 行写入不在同一数据库事务（跨 schema、经公开 service；M9-2 也是这个形态）。极端情况下可能留下 forms 记录但 report 未落 header/version（孤儿 forms 记录，不会出现在汇总；forms 审计仍可见）。本期接受并记录为已知边界（同 M9 的 best-effort 形态），不做分布式事务/outbox；后续可靠基建（M12）再统一。
-6. **重复点击/并发提交**：同一用户同一天并发提交可能形成两个版本（version 序号由事务串行化 + 唯一约束保证不丢/不重）；"当前"为最后成功提交的版本。前端提交按钮需禁用防抖；不把并发提交当作业务错误（一人一天的 header 仍只有一份）。不提供幂等键（如需，另案）。
+5. **forms 记录已创建但 report 落库失败（孤儿处理/补偿，初稿）**：forms 记录创建与 report 行写入不在同一数据库事务（跨 schema、经公开 service；M9-2 同形）。先按第 3 条做有界重试（唯一键冲突/瞬时事务错误）；仍失败时，接口**不得谎报成功**（返回非成功错误），并：
+   - 尽力写 `report.daily_report_orphans`：`enterprise_id, report_date, subject_id, form_record_id, submitted_by, reason, status='open'`（唯一 `(enterprise_id, form_record_id)`）；这是可查询的孤儿台账。
+   - 写审计 `report.daily.submit.orphaned`（metadata：`reportDate, subjectId, formRecordId, reason`；**不写字段值**）与结构化错误日志/告警（带 `formRecordId`，不带字段值/正文）。
+   - 若孤儿表也写不进去（数据库整体不可用等），至少写错误日志并依赖 forms 既有 `forms.record.create` 审计/事件 + `forms.form_records` 记录回溯；不得静默吞错。**不做跨库事务/outbox**（M12 可靠基建后统一）。
+   - **不自动重挂**：用户可能已重试产生新版本，自动挂回会重复/乱序；孤儿记录不出现在汇总/详情，保留 `open` 供运维 runbook 人工核查（可标 `discarded`，后续再评估 reconciliation 工具）。
+6. **重复点击/并发首次提交**：同一用户同一天同一员工的并发首次提交按第 3 条 advisory lock 串行化——两个请求各自先创建 forms 记录，随后在锁上依次写入：最终 **1 header + 2 versions**，两个 forms 记录分别被版本引用，**无孤儿、无 500**（唯一键冲突路径按上一版有界重试）。"当前"为最后成功提交的版本。前端提交按钮仍需禁用防抖；不提供幂等键（同一 HTTP 重试可能再成 version，属已知语义，另案）。
 
 **修订 / 迟交 / 截止（初稿，P-2）**：
 
@@ -130,11 +137,11 @@ M10 的退出标准（`docs/foundation-blueprint.md` M10）："数据范围对�
 
 **应报名单与截止时点如何快照（初稿，P-3）**：
 
-- 日界：`report_date` = 企业业务时区（P-4 待拍板，推荐值见 P-4）的 `YYYY-MM-DD`；`deadline_at` 取 `report.daily_deadlines` 当日行的 `deadline_at`（由该日 `deadline_time`（HH:mm）与业务时区换算为 UTC `timestamptz`；默认值见 P-4）。
+- 日界：`report_date` = 企业业务时区（P-4 待拍板，推荐值见 P-4）的 `YYYY-MM-DD`；`deadline_at` 取 `report.daily_deadlines` 当日行的 `deadline_at`（由该日 `deadline_time`（HH:mm）与业务时区换算为 UTC `timestamptz`；默认值见 P-4）。**只有当前业务日 `today` 会在首次需要时 ensure/物化一行**；过去日期只读取已存在的 `daily_deadlines` 行，**没有行时不得用当前设置回推**（返回 `REPORT_DAILY_HISTORY_UNAVAILABLE`，见 §5.4/§8）。
 - **截止时点**：`D 的应报快照` 以 `at = deadline_at(D)` 判定在岗，而不是以快照生成时刻/当前时刻判定；在岗者 = 应报。无缺省状态类型等异常时安全失败（记录错误、不发提醒、不臆造在岗）。
-- **快照落库**：调度 tick 检测到 `now >= deadline_at(D)`（`deadline_at` 来自 `daily_deadlines` 当日行）且尚未冻结时，写 `report.daily_rosters`（`enterprise_id, report_date, deadline_at, frozen_at, expected_count`）与 `report.daily_expected_members`（subject_id、当时姓名/工号/部门/负责人快照等），**幂等且不可变**（PK 防重；已冻结不再改）。`daily_rosters.deadline_at` 是该 `daily_deadlines` 行的拷贝，不另算。零应报也写 header（`expected_count=0`），这样"已冻结"可区分于"还没跑"。冻结安排至少覆盖当天；跨业务日零点恢复时允许补齐"昨天"（24h 内补冻），更早不自动补。
+- **快照落库**：调度 tick 检测到 `now >= deadline_at(D)`（`deadline_at` 来自 `daily_deadlines` 当日行）且尚未冻结时，写 `report.daily_rosters`（`enterprise_id, report_date, deadline_at, frozen_at, expected_count`）与 `report.daily_expected_members`（subject_id、当时姓名/工号/部门/负责人快照等），**幂等且不可变**（PK 防重；已冻结不再改）。`daily_rosters.deadline_at` 是该 `daily_deadlines` 行的拷贝，不另算。零应报也写 header（`expected_count=0`），这样"已冻结"可区分于"还没跑"。冻结安排至少覆盖当天；跨业务日零点恢复时**仅当昨天的 `daily_deadlines` 行已存在**才允许补齐"昨天"（24h 内补冻）；没有该行不得按当前设置反推（历史不可用），更早不自动补。
 - **截止前**（`now < deadline_at`）：汇总用实时在岗预览（`at = now`），并显示 `rosterFrozen:false`；不落快照。
-- **截止后但快照未生成**（例如调度未启动/作业失败）：汇总回退用 `at = deadline_at(D)` 的实时计算，标 `rosterSource:'live' / rosterFrozen:false`；不假装有冻结名单。提醒侧同样在能冻结时先冻结；不能冻结则不发"交齐"（没有可信名单）。
+- **截止后但快照未生成**（例如调度未启动/作业失败）：**前提是该日 `daily_deadlines` 行存在**（今天由 current-day ensure 创建；过去只有已有行才可走这里）；汇总回退用 `at = deadline_at(D)` 的实时计算，标 `rosterSource:'live' / rosterFrozen:false`；不假装有冻结名单。无 `daily_deadlines` 行时返回历史不可用，不回退猜。提醒侧同样在能冻结时先冻结；不能冻结则不发"交齐"（没有可信名单）；昨天无 `daily_deadlines` 行则不补冻、不补发。
 - **截止后变更**：快照不可变；员工在截止后登记离岗/回岗不改变当天的应报名单；当天是否"应报"以截止时点为准。
 - **时点还原是 best-effort**：按当前库中未取消的区间 + `at=deadline_at` 过滤；若记录在截止后被取消/补录且快照还没生成，无法重放当时状态（presence 没有历史事件重放）。因此第一次 tick 后应尽快冻结；这是沿用 presence 数据模型的已知边界，不引入第二套在位历史。
 - 快照的作用：汇总"应报/未报"、交齐提醒、审计与可追溯；`submitted` 仍以 report 表为准。
@@ -150,9 +157,9 @@ M10 的退出标准（`docs/foundation-blueprint.md` M10）："数据范围对�
   - 取到名册后再用 `matchesScope(subject, scope)` 过滤一次作为 Defense in Depth；授权一律用**实时部门**，不用快照部门。
 - **角色配置示例（产品 §2.2）**：普通员工 `report` 不配（缺省 self）；部门负责人 `report=department`；公司负责人/助理 `report=company`；**HR 同样保留员工基线**（`report:daily:view`、`report:daily:create`、`forms:record:submit/view`、`forms:report-definition:view` 等），`report` 不配置（缺省 self），因此**能看/填本人日报，但看不到他人**；要"可改为全公司"时，由管理员确保 HR 角色有 `report:daily:view` + `forms:record:view`，并把 `report` 范围设为 `company`。多角色按最宽合并（已有规则）：若把 company report 范围给了某个兼任角色，该用户整体就变大，需在角色治理里注意。**没有 HR 专属权限/开关**（P-8）。
 - **汇总接口**（`GET /api/report/daily/summary?date=`，权限 `report:daily:view`）：
-  1. 校验 date（`YYYY-MM-DD`、合法日历日；初稿不接受未来日期；缺省为企业业务时区的今天，P-4）。
+  1. 校验 date（`YYYY-MM-DD`、合法日历日；缺省为企业业务时区的今天，P-4）。`date > today` → 400 `REPORT_DAILY_INVALID_DATE`；`date = today` 可自动 ensure 今日 `daily_deadlines`（P-4 时区）；**`date < today` 时只读已存在的 `daily_deadlines` 行**：没有该日行 → **409 `REPORT_DAILY_HISTORY_UNAVAILABLE`**（`details: { reportDate, reason: 'DAILY_DEADLINE_NOT_MATERIALIZED' }`，不返回 items/counts，不用当前设置回推）。历史日期已有 deadline 行但无快照时，按 §5.3 用该行 `deadline_at` 回退 live 并标 `rosterFrozen:false`（仍可计算，不是"不可用"）。
   2. resolve scope，取名册（实时 active 员工）并二次 matchesScope。
-  3. 读当日的 `daily_rosters/daily_expected_members`（若有）→ `expected` 集合，并按快照部门/本人 + 查看者当前 scope 另算 `snapshot.expectedCount`（只计数，不返回名单）；否则按 §5.3 用 live 在岗计算（截止后按 deadline 时刻）且 `snapshot.expectedCount=null`。
+  3. 读当日的 `daily_rosters/daily_expected_members`（若有）→ `expected` 集合，并按快照部门/本人 + 查看者当前 scope 另算 `snapshot.expectedCount`（只计数，不返回名单）；否则按 §5.3 用 live 在岗计算（截止前用 `now`，截止后用该日 `daily_deadlines.deadline_at`；该行必须已存在）且 `snapshot.expectedCount=null`。
   4. 读 `report.daily_reports`（本企业本日、名册内）→ 每人的 header（已报/版本/首次与最近时间/迟交）。
   5. 返回完整范围内成员行（含不在岗/未应报者，标 `onDuty`/`expected`）与 counts；**不**返回任何字段正文（P-13 推荐）。
   - 行按实时部门、工号/姓名稳定排序；不返回范围外的名字/是否存在（响应里只有范围内成员）。
@@ -189,7 +196,7 @@ M10 的退出标准（`docs/foundation-blueprint.md` M10）："数据范围对�
 
 **当日死线（`report.daily_deadlines`，初稿）——所有判断的唯一来源**：
 
-- 每个企业每个业务日 `D` 一行，**首次被需要时**（调度 tick / 读取 / 提交）从当时 `daily_settings` 物化：`timezone`、`deadline_time`、`deadline_at`、`due_reminder_at`、`created_at`。
+- 每个企业每个业务日 `D` 最多一行，**只有当前业务日 `today` 会被 ensure/物化**：首次被需要时（今天调度 tick / 今天的读取 / 今天的提交）按**当时** `daily_settings` 写 `timezone`、`deadline_time`、`deadline_at`、`due_reminder_at`、`created_at`。**过去日期不物化**，只读已存在行；没有行 → 历史不可用（§5.4/§8 的 `REPORT_DAILY_HISTORY_UNAVAILABLE`），`summary` 不回退、不猜。M10 不提供未来日期自动物化（`date > today` → 400）；若后续加入提前配置/排班，必须由配置显式写入 `daily_deadlines` 行，不能按当前设置给未来日期推导。
   - `day_start(D)` = `D 00:00`（企业业务时区）→ instant；`day_end(D)` = 次日 `00:00` → instant。
   - `deadline_at(D)` = `D` 的 `deadline_time` 在业务时区的 instant，转 UTC `timestamptz` 存储。
   - `due_reminder_at(D) = max(day_start(D), deadline_at(D) − due_reminder_lead_minutes)`；**不早于当日 00:00**（跨零点由 clamp 到 00:00 处理，不回退到前一天）。
@@ -204,7 +211,7 @@ M10 的退出标准（`docs/foundation-blueprint.md` M10）："数据范围对�
 - M10 迁移在 `notification` 里把 `report.reminder.due` 与 `report.reminder.completed` 两行 `notification.schedule_config` 设为 `enabled=true`、cron 固定为 `*/5 * * * *`（多租户/时区无关的周期 tick；`SchedulerBootstrapService` 启动时注册）。**同一默认值还必须同步到 `modules/notification/api/src/db/in-memory-schedule-config.repository.ts` 的 `DEFAULT_SCHEDULE_CONFIGS`**（现状两行是 `enabled:false`、`cron:'0 9 * * *'`；只改 SQL 迁移会让 memory e2e/单测仍读到 disabled），或抽出单一来源常量；加断言保证 memory 默认与迁移默认一致。M7 的 job 仍是调度执行者；`schedule_config.enabled` 是运维 kill switch，report 自己的 `*_reminder_enabled` 是业务开关。
 - 改 `modules/notification/api/src/scheduler/jobs/report-reminder.jobs.ts` 的两个 no-op handler，让它们只做一件事：在 `EVENT_BUS` 上发布 `notification.schedule.tick` 事件 `{ jobKey, triggeredAt }`（在 notification contract 新增 `notificationEvents.scheduleTick`）。**不在 notification 里做任何日报业务判断**（避免业务逻辑进入共享模块）。
 - report api 增加一个订阅器（`OnModuleInit/OnModuleDestroy` 订阅/退订，同 `NotificationEventSubscriber` 形态）：收到 tick 且 jobKey 属于 `report.reminder.due` / `report.reminder.completed` 时调用 `DailyReportReminderService`。jobKey 字符串在 report api 本地镜像（Nx 不允许 report import notification-contract），用 gateway e2e 验证两端一致；M12 迁移调度基建时改 tick 发布者即可。
-- report 的调度服务先经 `PLATFORM_ORG_PORT.listActiveEnterpriseIds()` 取 active 企业（新增只读平台端口，D11；安全评审），逐企业对**业务时区的今天**和必要时**昨天**（24h 回溯）执行；任何异常仅记日志，不让调度器崩溃（best-effort，与 M7 同）。**只有配置了 active `report.daily` 定义（至少一个 active 字段、字段类型全部在 §5.1 白名单内）的企业才发提醒**；无定义/不支持字段时跳过（避免催一个填不了的表单）。判断定义经同一 forms 宿主适配器调只读 `getDefinition`（系统调用只带 enterpriseId，不改变 forms 定义 HTTP 的 guard 授权）。
+- report 的调度服务先经 `PLATFORM_ORG_PORT.listActiveEnterpriseIds()` 取 active 企业（新增只读平台端口，D11；安全评审）。对每个企业：先 ensure/物化**业务时区的今天**（仅当前日）；**今天**执行未交提醒与交齐检查；对**昨天**仅在已存在 `daily_deadlines` 行时才会做 24h 内的快照补冻/交齐回溯（无行则跳过、不物化、不按当前设置反推历史）。任何异常仅记日志，不让调度器崩溃（best-effort，与 M7 同）。**只有配置了 active `report.daily` 定义（至少一个 active 字段、字段类型全部在 §5.1 白名单内）的企业才发提醒**；无定义/不支持字段时跳过（避免催一个填不了的表单）。判断定义经同一 forms 宿主适配器调只读 `getDefinition`（系统调用只带 enterpriseId，不改变 forms 定义 HTTP 的 guard 授权）。
 - 两个 job 都触发同一 `onTick(kind)`；内部先做共同的"过期即冻结快照"幂等步骤，再按 kind 做事。重复 tick / 两个 job 同分钟触发由唯一约束与 `reminder_dispatches` 去重保证不重复。
 
 **触发规则（初稿，P-5）**：
@@ -294,6 +301,20 @@ report.daily_report_versions
   unique (enterprise_id, form_record_id)
   foreign key (enterprise_id, report_id) references report.daily_reports(enterprise_id, id)
 
+report.daily_report_orphans                          -- forms 已建记录但 report 落库失败的孤儿台账（不展示、不自动重挂）
+  id uuid primary key
+  enterprise_id uuid not null
+  report_date date not null
+  subject_id uuid not null
+  form_record_id uuid not null
+  submitted_by uuid not null
+  reason varchar(64) not null                        -- 如 'report_persist_failed'
+  status varchar(16) not null default 'open'         -- 'open' | 'discarded'
+  created_at timestamptz not null default now()
+  resolved_at timestamptz null
+  unique (enterprise_id, form_record_id)
+  -- CHECK status in ('open','discarded')
+
 report.daily_rosters                                -- 每个企业/日的冻结头（零应报也有行）
   enterprise_id uuid not null
   report_date date not null
@@ -332,6 +353,7 @@ report.reminder_dispatches                           -- 提醒去重账本
 
 - 若 P-15 采纳"仅工作日应报"口径，`daily_settings` 还需增加 `workdays` 与休息日/调休例外日期列（字段名随 M10-1 冻结），并在 M10-1 的迁移一起落；本初稿不预写未拍板的列。
 - 索引：`daily_reports (enterprise_id, report_date)`（汇总）；`daily_report_versions (enterprise_id, report_id)`；`daily_expected_members (enterprise_id, report_date, department_id)`；`reminder_dispatches (enterprise_id, report_date, kind)`。`daily_deadlines` 主键即查询键；`daily_rosters` 主键即查询键。以真实查询计划复核后落迁移。
+- `daily_report_orphans` 只存 id/原因，不存字段值；唯一 `(enterprise_id, form_record_id)` 防重复登记；不对用户 API 暴露（运维/审计查询）。`daily_deadlines` 不因任何历史读请求补写（见 §5.6 的"仅当前业务日 ensure"）。
 - `report.schema_migrations` 由迁移 runner 建（沿用 presence/forms 模式：`modules/report/api/src/db/migrations/*.sql` + `src/db/migrate.ts`，`CREATE SCHEMA IF NOT EXISTS report`）。
 - **不建跨 schema 外键**：`form_record_id`、`subject_id`、`manager_user_id` 都是 opaque id（跨 schema 只经公开端口/API 校验）；`forms.*` 与 `report.*` 各自拥有迁移。
 - **Drizzle**：模块 schema 沿用现有 SQL migration 模式；如 `db:generate` 配置只覆盖 platform，不要为 report 硬加 drizzle 生成混入 platform 迁移。Drizzle TS schema 可加在 report/api 内（如需 repository 类型），与 SQL 对齐。
@@ -384,8 +406,8 @@ report.reminder_dispatches                           -- 提醒去重账本
 { "success": false, "code": "REPORT_DAILY_FORM_NOT_CONFIGURED", "message": "请先配置日报表单", "traceId": "…", "details": {} }
 ```
 
-  - 401/403 由全局 guard 产生；400 参数/日期/设置不合法；404 不存在或不在 scope（不泄露存在性）；409 定义 revision 冲突/日报未配置/并发冲突；500 通用不泄露内部信息。模块自定义 code 用 `REPORT_*`（初稿：`REPORT_DAILY_FORM_NOT_CONFIGURED`、`REPORT_DAILY_DEFINITION_CHANGED`、`REPORT_DAILY_NOT_FOUND`、`REPORT_DAILY_INVALID_DATE`、`REPORT_DAILY_SETTINGS_INVALID`、`REPORT_DAILY_UNSUPPORTED_FIELD_TYPE`）；其余沿用 Nest 异常 → filter 的 `HTTP_xxx`。
-- 日期/时间格式：`date` 参数 `YYYY-MM-DD`（企业业务时区日历日，P-4）；时间戳一律 ISO 8601 UTC（`…Z`）；服务端生成，不信任客户端时间；未给 `date` 默认业务时区今天；不接受未来日期（初稿）。
+  - 401/403 由全局 guard 产生；400 参数/日期/设置不合法；404 不存在或不在 scope（不泄露存在性）；409 定义 revision 冲突/日报未配置/并发冲突/历史日期无已持久化 deadline；500 通用不泄露内部信息。模块自定义 code 用 `REPORT_*`（初稿：`REPORT_DAILY_FORM_NOT_CONFIGURED`、`REPORT_DAILY_DEFINITION_CHANGED`、`REPORT_DAILY_NOT_FOUND`、`REPORT_DAILY_INVALID_DATE`、`REPORT_DAILY_HISTORY_UNAVAILABLE`、`REPORT_DAILY_SETTINGS_INVALID`、`REPORT_DAILY_UNSUPPORTED_FIELD_TYPE`）；其余沿用 Nest 异常 → filter 的 `HTTP_xxx`。
+- 日期/时间格式：`date` 参数 `YYYY-MM-DD`（企业业务时区日历日，P-4）；时间戳一律 ISO 8601 UTC（`…Z`）；服务端生成，不信任客户端时间；未给 `date` 默认业务时区今天。`date > today` → 400 `REPORT_DAILY_INVALID_DATE`；`date < today` 必须已有 `daily_deadlines` 行，否则 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`（`details.reason='DAILY_DEADLINE_NOT_MATERIALIZED'`，不用当前设置回推）；今天允许 ensure（懒物化）当天的行。
 - DTO（放在 `modules/report/contract`，初稿；最终字段名由 M10-1 任务包冻结）：
 
 ```ts
@@ -481,14 +503,15 @@ export interface SubmitDailyReportInputDto {
 
 | 方法 | 路径 | 权限 | 行为 |
 | --- | --- | --- | --- |
-| GET | `/api/report/daily/me?date=` | `report:daily:view` | 本人某日日报 metadata + 当前版本字段快照（字段走 forms 门，无门时 `contentAvailable:false`）。未提交返回 `submitted:false` + `deadlineAt`。 |
+| GET | `/api/report/daily/me?date=` | `report:daily:view` | 本人某日日报 metadata + 当前版本字段快照（字段走 forms 门，无门时 `contentAvailable:false`）。未提交返回 `submitted:false` + `deadlineAt`。过去日期无 `daily_deadlines` 行 → 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`。 |
 | POST | `/api/report/daily/submissions` | `report:daily:create` | 提交/修订**业务时区的今天**的本人日报；body `{definitionRevision, values}`；经 report 字段类型白名单（§5.1）→ forms `createRecord` append → 新版本；返回当前日报 DTO。禁止传 subjectId/enterpriseId/date/isLate。 |
-| GET | `/api/report/daily/summary?date=` | `report:daily:view` | 范围内成员汇总 metadata（不返回字段正文）；scope + live/snapshot 规则见 §5.4；按实时名册范围过滤，范围外不出现。 |
-| GET | `/api/report/daily/reports/:subjectId?date=` | `report:daily:view` | 范围内某人某日详情 metadata + fields（forms `getRecordById` 门，无门时 `contentAvailable:false`）；越权/不存在 404。 |
+| GET | `/api/report/daily/summary?date=` | `report:daily:view` | 范围内成员汇总 metadata（不返回字段正文）；scope + live/snapshot 规则见 §5.4；按实时名册范围过滤，范围外不出现。过去日期无 `daily_deadlines` 行 → 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`（不猜截止时刻）。 |
+| GET | `/api/report/daily/reports/:subjectId?date=` | `report:daily:view` | 范围内某人某日详情 metadata + fields（forms `getRecordById` 门，无门时 `contentAvailable:false`）；越权/不存在 404。过去日期无 `daily_deadlines` 行 → 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`。 |
 | GET | `/api/report/daily/settings` | `report:daily:view` | 当前企业设置（含默认值，懒创建）。 |
 | PUT | `/api/report/daily/settings` | `report:daily-settings:manage` | 更新业务时区（首次物化前才可改；之后 409）/截止时间/提醒开关/提前分钟/额外 role codes；deadline/lead 改动先固化当日 `daily_deadlines`，只对下一应报日生效；校验并审计。 |
 
 - **定义与表单**（不在 `/api/report` 下，复用 forms 既有 API，前端直接调用）：`GET /api/forms/definitions/report.daily`（`forms:report-definition:view`）、`PUT /api/forms/definitions/report.daily`（`forms:report-definition:manage`，body `{revision, fields}`）。不在 report 侧再包一层代理。
+- **带 `date` 读接口的统一历史规则（初稿）**：`date = today` 可以 ensure 当天的 `daily_deadlines`（tick/读取/提交首次需要时）；`date < today` **只读**已有的 `daily_deadlines` 行，没有行就 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`（`details: { reportDate, reason: 'DAILY_DEADLINE_NOT_MATERIALIZED' }`），不能拿当前设置重新计算历史截止；`date > today` 400 `REPORT_DAILY_INVALID_DATE`。历史有 deadline 行但无冻结快照时，summary 可按该行 deadline 回退 live 并标 `rosterFrozen:false`（未冻结），不是不可用。未来日期提前配置在 M10 不提供；若后续加入，必须先显式存在 `daily_deadlines` 行。 
 - 提交 API 由 DTO 白名单校验（`dtoValidationPipe` + class-validator；未知字段/重复 fieldKey 拒绝；`definitionRevision` 为非负整数；values 大小与字段限制最终由 forms 校验，超限 400）。错误不返回 forms/stack/内部路径。
 - 本期 summary 不分页（产品规模几百人，且返回范围内完整名册）；如超出规模再在后续切片加分页/上限。所有响应字段用 contract DTO；不返回数据库行。
 - 示例（非规范、仅示意）：
@@ -516,12 +539,14 @@ export interface SubmitDailyReportInputDto {
 | action | 触发 | metadata 最小集 |
 | --- | --- | --- |
 | `report.daily.submit` | 每次提交/修订成功 | `reportId, reportDate, versionNo, formRecordId, definitionRevision, isLate` |
+| `report.daily.submit.orphaned` | forms 记录已建但 report header/version 最终落库失败 | `reportDate, subjectId, formRecordId, reason`（**不写字段值**） |
 | `report.daily.settings.update` | 修改日报设置 | 变更字段名 + 前后值（deadlineTime/提醒开关/角色 code 等；非敏感） |
 | `report.daily.roster.freeze`（可选/系统） | 截止快照冻结一次 | `reportDate, expectedCount, deadlineAt, frozenAt`（无员工明细） |
 | `report.daily.reminder.failed`（可选） | 提醒发送/claim 异常 | `kind, reportDate, errorCategory`（不含接收人正文） |
 
 - 表单定义变更的审计由 forms 既有 `forms.definition.update` 负责（M6）；字段值提交的 forms 审计由 forms 既有 `forms.record.create` 负责（含 slotKey/recordId/subjectType/subjectId，不含值）。report 只补自己的业务审计。
 - 通知生成/已读逐条不写审计（同 M7）；提醒去重账本保留供排障。
+- 孤儿：`report.daily_report_orphans` 是 durable 台账（仅 id/原因、不存字段值）；审计 `report.daily.submit.orphaned` + 结构化错误日志/告警同写。它是审计补充而非替代；连孤儿表也无法写入时至少留日志与 forms 既有 `forms.record.create` 审计/事件。
 - 提交失败/越权（forms 门）沿既有异常处理与日志；不把字段值写入日志。审计写入失败不应把已成功提交变成 500？按现有模块的审计调用模式（同 M9）处理，不在本 RFC 另定。
 
 ## 11. 安全要求（评审重点）
@@ -536,6 +561,7 @@ export interface SubmitDailyReportInputDto {
 - **平台端口扩面**：`PlatformOrgPort.listActiveEnterpriseIds` 是 `@work/platform-contract` 新方法（只读、只返回 active id）→ 按 `docs/security-baseline.md` §16 "扩 platform 进程内只读端口面" 同变更更新安全基线文档（§8.2/§5）并过 security-reviewer；若评审否决，退回"从 report settings 已有行枚举企业"的降级路径（D11）。
 - **敏感数据**：日报正文、字段快照、应报名单快照属敏感数据字段 → 同变更更新 `docs/security-baseline.md` 的对应基线（新增数据类别/访问控制/最小披露），并过 security-reviewer；审计/日志不写字段值全文、通知正文不夹带值；不提供匿名/跨范围导出。
 - **多租户隔离**：所有表查询/写入按 `enterprise_id` 过滤；主键/唯一约束含 enterprise；跨企业 id 返回 404；调度 job 按平台端口枚举的 active 企业；不为简化写死默认企业 id。
+- **孤儿与历史不猜**：`daily_report_orphans` 仅存 id/原因、不存字段值，不通过任何用户 API 暴露；孤儿 forms 记录不得被 summary/detail 当作日报展示。`daily_deadlines` 只允许当前业务日 ensure；过去日期无行一律 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`，禁止以 `daily_settings` 回推历史（避免按错误截止时刻计算应报名单）。
 - **可信时间**：`reportDate`/`deadline_at`/`is_late` 由服务端按企业业务时区与当日 `daily_deadlines` 行计算；客户端不能传 `isLate`/`reportDate`/`submittedAt`；防止用改时钟绕过截止（服务器时钟为准）。
 - **审计**：写操作（提交/设置变更）必须写审计；settings 受 `report:daily-settings:manage`；定义变更由 forms 审计；审计 metadata 最小化（§10）。
 - **security-reviewer 强制切片**：M10-1（新权限+schema+敏感字段门禁）、M10-2（跨模块 forms 门/本人授权）、M10-3（report scope 汇总、presence 读方法、平台端口扩面/派生存取）、M10-4（通知/调度/去重/端口）；web 切片如触及字段展示按需二审。安全基线文档必须作为同变更一部分更新（§16）。
@@ -545,9 +571,10 @@ export interface SubmitDailyReportInputDto {
 **单元（`*.spec.ts`）**：
 
 - 时间/日期：业务时区的日界与 deadline 计算（跨 UTC 日、跨月/年、P-4 选定时区→UTC 的换算）；`due_reminder_at = max(day_start, deadline−lead)`；`date` 校验（非法/未来）；提交不信任客户端日期。
+- 历史与懒物化：`date=today` 可 ensure 今日 `daily_deadlines`（仅当前业务日）；`date<today` 无 `daily_deadlines` 行 → 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`（不按当前设置回推）；有行无快照 → `rosterSource:'live'`、`rosterFrozen:false`；`date>today` 400；过去日期不会因读请求被补写 `daily_deadlines`。
 - 范围：`self / department / department_tree / company / custom→self` 的 summary 行集；多角色取最宽；实时部门变化后权限跟随；越权 detail 404、summary 不含范围外；HR 默认具备员工基线（view/create + self）：本人日报可见可填、看不到他人；加 `report=company` 后可见他人（用 scope mock）。
 - 在岗/快照：无在位记录→在岗；活跃非缺省→不在岗；已取消/已过期→在岗；**历史缺省记录（如以 `working` 记录的 active record）仍算在岗**（`is_default` 显式排除，不能照抄 `getBoard`）；截止时点与当前时刻的区别；快照幂等（重复/并发 tick 只生成一次，零应报 header 仍写）；快照不可变（截止后状态改变不改 expected）。
-- 提交：首次/二次提交生成 v1/v2 且 current 指针更新；旧版本 + forms record 保留；definition revision 冲突（409）；未知/必填/类型错误由 forms 拒绝映射；`firstIsLate` 与 `currentIsLate` 在截止前后/迟交修订边界（首次按时 + 当前迟交）；仅本人；重复提交语义（版本增加）；**定义含 file/image/employee 时 report 后端拒绝且不建 forms 记录**（不是仅前端）。
+- 提交：首次/二次提交生成 v1/v2 且 current 指针更新；旧版本 + forms record 保留；definition revision 冲突（409）；未知/必填/类型错误由 forms 拒绝映射；`firstIsLate` 与 `currentIsLate` 在截止前后/迟交修订边界（首次按时 + 当前迟交）；仅本人；重复提交语义（版本增加）；**定义含 file/image/employee 时 report 后端拒绝且不建 forms 记录**（不是仅前端）；**首次并发/唯一键冲突走 advisory lock + 有界重试→下一版本**；**forms 已建而 report 写入最终失败 → `daily_report_orphans` + 审计 `report.daily.submit.orphaned`（不展示、不自动重挂）**。
 - 汇总：live（截止前）vs snapshot（截止后）的 expected；`counts.rows/expected/submitted/onTime/late/lateRevisions/notSubmitted` 按可见行口径及等式；`snapshot.expectedCount` 与 `counts.expected` 可不同（冻结后离职/转岗），不要求相等；非应报已报显示；`contentAvailable` 与 forms 门；`rosterFrozen` 标志。
 - 提醒：**due 确定性触发**：`due_reminder_at = max(day_start, deadline−lead)`；lead=1/4/720；跨零点（如 deadline 00:10、lead 30 → due=00:00）；tick 抖动/迟到（due 后甚至 deadline 后、但 `now<day_end` 仍发一次）与跨日（day_end 后绝不补发）；已提交不发；在岗集合；completed 仅全部应报已交、零应报不发、迟交计入、无负责人只发角色 code；额外角色解析；manager 同时是额外角色去重；dedupe 二次 tick 不重发；发送失败清理 claim，下一 tick 重试；无定义/不支持字段时不发。
 - 设置与当日死线：默认值懒创建；PUT 权限与字段校验（HH:mm、1..720、role code 去重/长度）；改 deadline/lead 时先固化当日 `daily_deadlines`，之后当日值不变、新值下一应报日生效；`timezone` 已有日行后改 409；旧快照/旧版本不被改写；更新审计 metadata。
@@ -558,6 +585,9 @@ export interface SubmitDailyReportInputDto {
 
 - 管理员建角色/配权限+`report` scope（通过平台 API/seed）；配置 `report.daily` 定义（forms PUT）→ 员工登录看定义 → 提交 → forms 记录 + report header/version 落库 → `report.daily.submitted` 事件/审计可查（直接查服务/测试宿主）。
 - 同一人同一天二次提交 → v2、旧 v1 仍可回溯；定义改版后旧内容按快照呈现、新提交需新 revision；定义 revision 过期 409。
+- 历史日期：`GET summary/me/reports` 对 `date<today` 且无 `daily_deadlines` 行 → 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`（不按当前设置回推、不返回 items/counts）；过去已有 deadline 行但无快照 → live fallback + `rosterFrozen:false`；请求过去日期不会新增 `daily_deadlines` 行；`date>today` → 400。
+- 并发首次提交：同一员工同一天并发两个 `POST submissions`（两个请求都先成功建 forms record）→ 都成功（2xx）、最终 **1 个 header + 2 个 version**、两个 forms record 均被引用、无 orphan 行、无 500；前端禁重复点击仍需保留。唯一键冲突路径（测试注入）有界重试为下一版本而非直接失败。
+- 孤儿注入：在 forms 记录成功后注入 report 持久化失败 → 无 header/version；`daily_report_orphans` 有 `form_record_id`/`status='open'` 一行；审计 `report.daily.submit.orphaned` 与错误日志存在（无字段值）；summary/detail 不出现该记录；随后用户重试成功形成正常版本，孤儿不自动挂回。
 - 在岗/应报名单：用 presence 登记某员工当日离岗 → 截止前 summary 中 `onDuty=false, expected=false`；在岗未交 → `expected=true, submitted=false`；提交后 `submitted=true`；截止后（注入时钟或可控 job）冻结 → 改状态不改变 expected。
 - 范围双向断言：普通员工只能看自己；部门负责人只看本部门；公司负责人全公司；HR 默认具备员工基线：能看/填本人、看不到他人；把 HR 角色 report 范围改 company 后可见他人；跨部门访问详情 404。
 - 内容门：有 `report:daily:view` 无 `forms:record:view` 时 summary metadata 可见、详情/我的日报 `contentAvailable:false`；有 forms 门时快照字段可见；直接改/伪造 subjectId/enterpriseId 无效（只认 token 用户）。
@@ -568,8 +598,9 @@ export interface SubmitDailyReportInputDto {
 
 **Postgres-gated（`test:db` / `test:e2e:postgres`，查真 DB，不能只 skip 假绿）**：
 
-- 迁移：`db:migrate:report` 在空库建表（7 张业务表）+ 再跑幂等；`db:setup` 顺序 run 通；迁移后 schema/约束/索引存在；`notification` 的 report job 迁移与 in-memory 默认一致。
-- Repository 集成：唯一 `(enterprise,date,subject)` 一人一份、版本唯一、FK/composite tenant FK、并发提交/并发 tick 的约束行为、`daily_deadlines` PK 一人/日与不可变、`daily_rosters` PK 幂等、`reminder_dispatches` 唯一去重、跨企业不可见、事务回滚（version 不落但 forms 记录已建的已知边界测试至少记录现状或明确不做）。
+- 迁移：`db:migrate:report` 在空库建表（8 张业务表）+ 再跑幂等；`db:setup` 顺序 run 通；迁移后 schema/约束/索引存在；`notification` 的 report job 迁移与 in-memory 默认一致。
+- Repository 集成：唯一 `(enterprise,date,subject)` 一人一份、版本唯一、FK/composite tenant FK、`daily_deadlines` PK 一人/日与不可变、`daily_rosters` PK 幂等、`reminder_dispatches` 唯一去重、`daily_report_orphans` 唯一 `(enterprise,form_record_id)`、跨企业不可见、跨企业/跨租户写不来。
+- **PG 真并发首次提交**：两个连接对同一 `(enterprise, date, subject)` 同时首次提交（各自 forms record 已创建），验证 `pg_advisory_xact_lock` 下最终 **1 header + 2 versions**、两个 form_record_id 都被引用、无 orphan、无 500/唯一键失败；唯一键冲突路径回滚后按同一 `form_record_id` 重试成为下一版本。另测事务回滚后 `daily_report_orphans` 保留、不出现 report header/version。
 - 查询：名册 scope / expected / reports join 的 SQL 不过跨 schema（report repo 只碰 report.*）；real clock/date 类型（date vs timestamptz）往返；索引查询路径。
 - 提醒 job 走真实 PG 的 tick → 通知表/去重表；重复执行无重复行。
 - 环境变量：`DATABASE_URL` + `RUN_POSTGRES_INTEGRATION=true`（集成） / `RUN_POSTGRES_E2E=true` + `PLATFORM_REPOSITORY_DRIVER=postgres` + `PLATFORM_BOOTSTRAP_ADMIN_PASSWORD`（e2e）；在任务包/验证记录中写明实际执行证据，不拿 skip 当绿。
@@ -578,7 +609,7 @@ export interface SubmitDailyReportInputDto {
 **web（`*.spec.tsx`，`vitest.web.config.mts`）**：
 
 - 我的日报：动态字段渲染（六类轻字段）；必填/校验失败错误展示；提交成功→回显快照；修订→再次提交显示 v2/最新；definition 读取失败/空定义态；无字段查看权限时 `contentAvailable:false` 提示；不支持字段提示/阻断（同时验证后端拒绝）。
-- 汇总：范围行/在岗/应报/已报/未报/首次迟交/当前迟交/计数；`snapshot.expectedCount` 与可见 counts 分开展示；live vs 冻结标识；行点开调详情；无 forms 门时显示无权限提示；空态；日期选择。
+- 汇总：范围行/在岗/应报/已报/未报/首次迟交/当前迟交/计数；`snapshot.expectedCount` 与可见 counts 分开展示；live vs 冻结标识；行点开调详情；无 forms 门时显示无权限提示；**历史日期无 `daily_deadlines` 行时显示"历史不可用/未冻结"而非 0 或猜测**；空态；日期选择。
 - 设置：权限不足不显示菜单/入口；表单校验（HH:mm、lead 范围、role code）；时区展示；保存成功后"当日死线已锁定、从下一应报日生效"提示；保存成功刷新。
 - 配置页：字段增删改排序、选项、必填、revision 冲突、空态；权限 gate。
 - 菜单/路由权限、`@work/http-client` 使用（不裸 fetch）、错误信封、loading/错误态；还原度门禁（无稿 L2，逐页跑 `pnpm fidelity` 等 A 类脚本 + 人工 B 类）。
@@ -590,10 +621,10 @@ export interface SubmitDailyReportInputDto {
 | 切片 | 范围（初稿） | 依赖 | 备注 |
 | --- | --- | --- | --- |
 | **M10-0** | 本 RFC：两轮独立评审（需求/边界 + 安全/权限）、逐项拍板、Accepted 并更新 §17/§18。 | — | 无代码；本文件即交付。 |
-| **M10-1** | report 后端骨架与数据地基：contract 补 DTO/events/permissions/manifest（前端 manifest 初稿）、新建 `modules/report/api`；`report.*` **7 张业务表**（daily_settings / daily_deadlines / daily_reports / daily_report_versions / daily_rosters / daily_expected_members / reminder_dispatches）+ `schema_migrations`；`db:migrate:report` + `db:setup` 接入 + 双 repo；权限：新增 `report:daily:view`、`report:daily-settings:manage`，active manifest 只放日报权限（weekly 不进 seed）、改 seed 守护测试；设置读/写 API + **当日死线物化与设置变更固化规则（§5.6）**；**Nx 唯一例外** `scope:report → scope:platform`（仅 import `PlatformModule` 注入平台端口，不得 import 其他模块或 platform 内部路径）；审计接入；security-baseline 新敏感数据/新端口评估（如端口在后续切片才加则在对应切片补）。 | M6/M7/M9-5 关闭 M9 | 安全敏感；security-reviewer；无 UI。 |
-| **M10-2** | 填报与读取后端：gateway report 宿主适配器（forms）→ `FormsService.createRecord/getRecordById`；提交/我的日报/详情 API；`daily_reports`/`daily_report_versions` 版本写入（事务、锁、唯一）；**后端字段类型白名单**（读取 `report.daily` 当前定义按 §5.1 拒绝不支持类型）；`firstIsLate`/`currentIsLate` 与审计/`report.daily.submitted` 事件；forms 门/scope 映射；e2e + 单测。 | M10-1 | 安全敏感（跨模块 forms 门/本人授权）；不改 forms。 |
-| **M10-3** | 应报名单与汇总后端：presence 只读方法（**显式按 `status_types.is_default` 排除缺省态，含历史缺省记录；不改 `getBoard`**）+ gateway presence 适配器；platform 名册 + `matchesScope` 汇总；应报名单快照表/冻结服务（幂等、按 `daily_deadlines.deadline_at` 时刻）；summary API（可见行 counts + `snapshot.expectedCount` 口径）；P-1 等拍板落地；PG 集成、e2e 双向范围断言；登记 M9 看板 follow-up。 | M10-2 | 安全敏感（scope/派生在岗/平台端口）；security-reviewer。 |
-| **M10-4** | 提醒与调度：notification 两个 job handler 改发 `notification.schedule.tick`（contract 常量）；schedule_config 迁移启用 + **`in-memory-schedule-config.repository.ts` 的默认同步改** + 断言；report tick 订阅器 + 提醒计算（**`due_reminder_at` 确定性触发、lead 1–720/跨零点/tick 抖动/同日 catch-up**）/去重账本/通知 sink 适配器；`listActiveEnterpriseIds` 平台端口扩面 + security-baseline §16 更新；e2e 通知链路 + 时钟测试。 | M10-3 | 安全敏感；security-reviewer；不改 notification 业务。 |
+| **M10-1** | report 后端骨架与数据地基：contract 补 DTO/events/permissions/manifest（前端 manifest 初稿）、新建 `modules/report/api`；`report.*` **8 张业务表**（daily_settings / daily_deadlines / daily_reports / daily_report_versions / daily_report_orphans / daily_rosters / daily_expected_members / reminder_dispatches）+ `schema_migrations`；`db:migrate:report` + `db:setup` 接入 + 双 repo；权限：新增 `report:daily:view`、`report:daily-settings:manage`，active manifest 只放日报权限（weekly 不进 seed）、改 seed 守护测试；设置读/写 API + **仅当前业务日 ensure/物化、过去无 deadline 行 → 历史不可用、设置变更固化当日死线（§5.6）**；**Nx 唯一例外** `scope:report → scope:platform`（仅 import `PlatformModule` 注入平台端口，不得 import 其他模块或 platform 内部路径）；审计接入；security-baseline 新敏感数据/新端口评估（如端口在后续切片才加则在对应切片补）。 | M6/M7/M9-5 关闭 M9 | 安全敏感；security-reviewer；无 UI。 |
+| **M10-2** | 填报与读取后端：gateway report 宿主适配器（forms）→ `FormsService.createRecord/getRecordById`；提交/我的日报/详情 API；`daily_reports`/`daily_report_versions` 版本写入（**事务内 `pg_advisory_xact_lock` 后再检查/创建 header；唯一约束兜底，唯一键冲突有界重试为下一版本**）；**`daily_report_orphans` 孤儿台账 + `report.daily.submit.orphaned` 审计告警**；**后端字段类型白名单**（读取 `report.daily` 当前定义按 §5.1 拒绝不支持类型）；`firstIsLate`/`currentIsLate` 与审计/`report.daily.submitted` 事件；`/me`、`/reports` 的 `date<today` 无 `daily_deadlines` 行 → 409 历史不可用；forms 门/scope 映射；e2e + 单测 + 并发/孤儿注入测试。 | M10-1 | 安全敏感（跨模块 forms 门/本人授权/并发）；不改 forms。 |
+| **M10-3** | 应报名单与汇总后端：presence 只读方法（**显式按 `status_types.is_default` 排除缺省态，含历史缺省记录；不改 `getBoard`**）+ gateway presence 适配器；platform 名册 + `matchesScope` 汇总；应报名单快照表/冻结服务（幂等、按 `daily_deadlines.deadline_at` 时刻）；summary API（可见行 counts + `snapshot.expectedCount` 口径；`date<today` 无 `daily_deadlines` 行 → 409 历史不可用，不补写过去行）；P-1 等拍板落地；PG 集成、e2e 双向范围断言；登记 M9 看板 follow-up。 | M10-2 | 安全敏感（scope/派生在岗/平台端口）；security-reviewer。 |
+| **M10-4** | 提醒与调度：notification 两个 job handler 改发 `notification.schedule.tick`（contract 常量）；schedule_config 迁移启用 + **`in-memory-schedule-config.repository.ts` 的默认同步改** + 断言；report tick 订阅器 + 提醒计算（**仅当前业务日 ensure/物化 `daily_deadlines`；`due_reminder_at` 确定性触发、lead 1–720/跨零点/tick 抖动/同日 catch-up；昨天仅已有 deadline 行才回溯**）/去重账本/通知 sink 适配器；`listActiveEnterpriseIds` 平台端口扩面 + security-baseline §16 更新；e2e 通知链路 + 时钟测试。 | M10-3 | 安全敏感；security-reviewer；不改 notification 业务。 |
 | **M10-5** | 前端 A：我的日报页 + 日报设置页 + 日报表单配置页 + report manifest menus/routes + `@work/http-client` API client；web 测试 + 还原度门禁。 | M10-1、M10-2（设置字段在 M10-1；提醒任务在 M10-4） | 无设计稿时 L2；菜单按权限。 |
 | **M10-6** | 前端 B：日报汇总页 + 详情抽屉/内容门提示 + 菜单；web 测试 + 还原度门禁；与 M10-5 共用 client/types 本地镜像。 | M10-3、M10-5 | 无稿 L2；权限/范围/空态测试。 |
 | **M10-7** | 交付验证与收尾：`pnpm verify`/`verify:full`（真 PG）/`docker:build` 按需；假绿核查；浏览器 smoke（员工填、负责人看汇总、管理员配置、提醒触发）；对账 §14 退出标准；文档同步（architecture/module-contract/security-baseline/foundation-progress/doc-index/verification-log/deployment）；security-reviewer 记录汇总。 | M10-1..6 | 类比 M8-6/M9-5。 |
@@ -603,11 +634,11 @@ export interface SubmitDailyReportInputDto {
 
 ## 14. 退出标准
 
-1. `report.*` schema **7 张业务表** + `schema_migrations` + 迁移 runner + `db:migrate:report` / `db:setup` 接入落地；`daily_deadlines` 物化/冻结/设置变更规则（§5.6）落地并被测试覆盖；双 repo 与 Postgres-gated 测试真跑通过。
+1. `report.*` schema **8 张业务表** + `schema_migrations` + 迁移 runner + `db:migrate:report` / `db:setup` 接入落地；`daily_deadlines` 仅当前业务日 ensure/物化、过去无行不猜、冻结/设置变更规则（§5.6）落地并被测试覆盖；双 repo 与 Postgres-gated 测试真跑通过。
 2. `reportPlatformManifest` 转 active（只含日报权限/菜单）；新增 `report:daily:view`、`report:daily-settings:manage`，admin 自动获权，`report:weekly:*` 仍不 seed；`seed-data.spec.ts` 守护断言翻转并通过。角色模板（§7.2）通过 UI 创建可复现：员工/部门负责人/公司负责人范围正确；**HR 具备员工基线（能看/填本人）且默认不看他人；加 report=company 后可见全公司**。
 3. forms `report.daily` 定义可配（复用 forms API + 权限），无需改 forms schema/code；日报表单配置页可用；字段/板块方式按 P-1 拍板落地；定义变更后旧记录快照不花屏、新提交 revision 正确；空定义/未配置有明确行为；不支持字段类型**后端**拒绝（`REPORT_DAILY_UNSUPPORTED_FIELD_TYPE`）。
-4. 提交端到端：本人业务时区当天首提 v1、重提 v2、旧版本与 forms 快照保留；一人一天一个 header（唯一约束）；`definitionRevision` 冲突 409；`firstIsLate` + `currentIsLate` 正确；`report.daily.submitted` 最小 payload + 审计；forms `forms:record:submit` 门未被绕过。
-5. 应报判定：复用 presence 名册 + M9 §18-② 的缺省态语义，**新读方法显式按 `status_types.is_default` 排除缺省记录（含历史缺省记录）**，不另造状态；M9 `getBoard` 不一致**登记 follow-up 且未在 M10 修改**；截止前 live 预览、截止后按 `daily_deadlines.deadline_at` 的不可变快照（零应报/幂等/跨日回退规则按拍板落地）；汇总显示范围内成员、在岗/应报/已报/未报、部门分组、按实时组织授权；`counts` 只统计可见行并另行返回 `snapshot.expectedCount`；越权 404/不泄露；HR 可配置全公司；P-6 按拍板。
+4. 提交端到端：本人业务时区当天首提 v1、重提 v2、旧版本与 forms 快照保留；一人一天一个 header（唯一约束）；`definitionRevision` 冲突 409；`firstIsLate` + `currentIsLate` 正确；`report.daily.submitted` 最小 payload + 审计；forms `forms:record:submit` 门未被绕过；**并发首次提交（advisory xact lock）最终 1 header + 2 versions、无孤儿、无 500；唯一键冲突回滚后按同一 `form_record_id` 有界重试为下一版本；forms 已建而 report 最终失败 → `daily_report_orphans` + 审计 `report.daily.submit.orphaned` 告警，不展示、不自动挂回**。
+5. 应报判定：复用 presence 名册 + M9 §18-② 的缺省态语义，**新读方法显式按 `status_types.is_default` 排除缺省记录（含历史缺省记录）**，不另造状态；M9 `getBoard` 不一致**登记 follow-up 且未在 M10 修改**；截止前 live 预览、截止后按 `daily_deadlines.deadline_at` 的不可变快照（零应报/幂等/跨日回退规则按拍板落地）；**只有当前业务日 ensure/物化 `daily_deadlines`；`date<today` 无行 → 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`（不猜）；有行无快照 → live fallback 标 `rosterFrozen:false`**；汇总显示范围内成员、在岗/应报/已报/未报、部门分组、按实时组织授权；`counts` 只统计可见行并另行返回 `snapshot.expectedCount`；越权 404/不泄露；HR 可配置全公司；P-6 按拍板。
 6. 内容门：summary metadata 与 forms field values 分离；无 forms:record:view 时 `contentAvailable:false`；report service 无直接 forms 表查询/无越权批量读；无字段值进入审计/事件/通知；不支持字段不能经 report 提交。
 7. 提醒：截止时间可配置（业务时区，P-4）；`report.reminder.due`/`completed` 接入既有 M7 调度（tick）+ 通知；未交本人/交齐负责人+role codes 可配（HR 视 P-9/P-4）；`due_reminder_at` 确定性触发（lead 1/4/720、跨零点、tick 抖动均验证）；幂等去重、重复 tick 不重复、失败可重试边界；无定义不发；通知正文最小披露。
 8. 审计/事件/schema 隔离/端口扩面均按 §9–§11 落地；`docs/security-baseline.md` 同变更更新（新敏感数据、平台端口扩面、数据范围说明）并通过 security-reviewer（M10-1/2/3/4）。
@@ -619,7 +650,7 @@ export interface SubmitDailyReportInputDto {
 
 | 文档 | 影响 |
 | --- | --- |
-| `docs/architecture.md` | §4 数据架构：把占位的 `report.work_reports` / `report.report_summaries` 替换为 M10 实际表（daily_settings / **daily_deadlines** / daily_reports / versions / rosters / expected_members / reminder_dispatches）；补充 report 的 gateway adapter/port、调度 tick、应报名单快照流程；§5 通信机制补 `report.daily.submitted` 与新端口说明。 |
+| `docs/architecture.md` | §4 数据架构：把占位的 `report.work_reports` / `report.report_summaries` 替换为 M10 实际表（daily_settings / **daily_deadlines** / daily_reports / versions / **daily_report_orphans** / rosters / expected_members / reminder_dispatches）；补充 report 的 gateway adapter/port、调度 tick、应报名单快照流程、advisory lock 并发写入与孤儿台账；§5 通信机制补 `report.daily.submitted` 与新端口说明。 |
 | `docs/module-contract.md` | 补 report 权限点/路由/事件/DTO 约定与 `/api/report` 前缀；§7.1 补 report↔forms / presence / notification 的宿主适配合法通道；说明 report 不 import 其他模块 contract；**Nx 唯一例外**：`scope:report` 允许 `scope:platform`，仅用于 import `PlatformModule` 注入 `@work/platform-contract` 端口，不得 import 其他业务模块或 platform 内部路径。 |
 | `docs/security-baseline.md` | **§16 触发**：新增敏感数据字段（日报正文/快照/应报名单）、平台只读端口扩面（`listActiveEnterpriseIds`）、report scope 汇总与 presence 派生布尔授权、forms 字段门；§5.3 补 report 数据范围用法与 HR 口径；§8.2 补端口扩面；同变更更新并过 security-reviewer。 |
 | `docs/foundation-progress.md` | M10 状态从 Pending 推进；登记 M10 切片表/阻塞、2026-10-05 决策承接；登记 report 相关 follow-up（如字段门/快照跨日）；**登记 M9 看板 follow-up**：`getBoard` 把任意 active 记录当非缺省、`listActiveRecords` 不关联 `status_types.is_default`，与 M9 §18-② 语义不一致（M10 不修看板，仅新读方法显式排除并加测试）。 |
@@ -664,9 +695,9 @@ export interface SubmitDailyReportInputDto {
 | --- | --- | --- | --- |
 | **P-1** | "板块"如何落到 forms 字段？ | 一个板块 = 一个 forms 顶层字段（通常 `textarea`，label=板块名），多字段按 `sortOrder` 排序；不新增分组结构。 | 备选：给 forms 字段增加 `sectionKey/sectionLabel` 分组元数据（改 forms contract/schema/DTO/校验 + 迁移 + 定义 UI），或等 vNext 多维表格。影响：产品"板块内含多字段"的体验、跨模块改动量。 |
 | **P-2** | 一人一天一份？提交后修订/覆盖？截止后能否改？能否补报？ | **一份 header + 多版本**：`daily_reports` 唯一 `(企业, 日期, subject)`；每次提交新增 forms append 记录 + version，旧版本保留（供未来 diff）；允许当天多次修订（含截止后，标 `is_late`）；只服务端当天本人提交，不补报其他日期。 | 备选：提交后不可改（改动需另案）；或原地更新 forms 记录（丢历史/不能 diff）；或允许选日期补报（要处理历史快照/提醒/审计）。影响：版本表/UI/汇总"按时"口径、数据量。 |
-| **P-3** | 应报名单是否冻结？在哪个时点？ | 以企业业务时区（P-4）日期 D 的 **`daily_deadlines.deadline_at`** 判定"在岗"（按 M9 §18-② 的缺省态语义；M10 新读方法必须显式排除 `is_default` 记录，不照抄 `getBoard` 现状），截止后首次 tick 把应报名单落为**不可变快照**；截止前汇总用实时；截止后无快照时按 deadline 时刻回退实时并标 `rosterFrozen:false`。 | 备选：完全不落快照，永远实时（负责人看到的"未报"会随状态切换变动）；或按当天固定其它时点（如 12:00）。影响：提醒/审计的一致性、presence 端口与调度复杂度。 |
-| **P-4** | 截止时间/时区/调度粒度？ | 推荐：企业级唯一 **IANA 业务时区（候选 `Asia/Shanghai`，本条目即推荐值）**；唯一 `deadlineTime`（HH:mm，默认候选 18:00，按业务时区）；`due_reminder_lead_minutes` 默认 30（1–720）；两个 report job 固定 `*/5 * * * *` tick；每业务日物化 `daily_deadlines`（见 §5.6），`due_reminder_at = max(day_start, deadline_at − lead)`（不早于当日 00:00）；tick 在 `[due_reminder_at, day_end)` 内首个触发即发（可晚于 deadline 但仍在同一业务日）；`timezone` 首次物化后不可改（409）。不按部门/个人设不同截止，不支持在线改 cron。 | 备选：其他业务时区或部署级固定时区；部门/个人不同截止；按浏览器时区（不推荐：汇总/提醒需统一业务日）；保留"tick 落窗"方案并强制 lead≥tick 或为 tick 整数倍（则 1–4 分钟 lead 要拒绝，跨零点仍难处理）；运营后台改 cron；多时区。影响：业务日/时区口径、设置与 `daily_deadlines`、提醒触发实现；测试必须覆盖 lead 1/4/720、跨零点、tick 抖动/迟到。 |
-| **P-5** | 提醒规则与"交齐"如何定义？ | 未提交：从每日固化的 `due_reminder_at` 起到当日结束（`day_end`）前，首个 tick 对"在岗且今日无任何版本"的本人发一次；**允许 tick 抖动/迟到导致截止后同一业务日内才补发**（不跨业务日；lead 1–4 也能命中）。交齐：截止后按冻结快照的**部门**，该组应报全部已有任意版本（**含迟交**）→ 该组负责人（+配置角色）一次；不向负责人推未交名单；重复 tick 不重发；零应报不发。 | 备选：到截止才发提醒；多级升级提醒；未交也通知负责人；提交即触发交齐（快照未定前可能误报）；交齐只算"按时提交"；坚持"只能截止前发"则必须拒绝 lead<5 并单独设计跨零点（推荐接受同日 catch-up，换取 1–720 全范围可用）。影响：去重 key、job 逻辑、通知噪音与管理预期。 |
+| **P-3** | 应报名单是否冻结？在哪个时点？ | 以企业业务时区（P-4）日期 D 的 **`daily_deadlines.deadline_at`** 判定"在岗"（按 M9 §18-② 的缺省态语义；M10 新读方法必须显式排除 `is_default` 记录，不照抄 `getBoard` 现状），截止后首次 tick 把应报名单落为**不可变快照**；截止前汇总用实时；截止后无快照但**已有 `daily_deadlines` 行**时按该行 deadline 时刻回退实时并标 `rosterFrozen:false`；过去日期无 `daily_deadlines` 行 → 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`（不猜、不用当前设置回推）。 | 备选：完全不落快照，永远实时（负责人看到的"未报"会随状态切换变动）；或按当天固定其它时点（如 12:00）；或允许历史日期用当前设置补造 deadline（按错误时刻算应报名单，**否决**）。影响：提醒/审计的一致性、presence 端口与调度复杂度。 |
+| **P-4** | 截止时间/时区/调度粒度？ | 推荐：企业级唯一 **IANA 业务时区（候选 `Asia/Shanghai`，本条目即推荐值）**；唯一 `deadlineTime`（HH:mm，默认候选 18:00，按业务时区）；`due_reminder_lead_minutes` 默认 30（1–720）；两个 report job 固定 `*/5 * * * *` tick；**仅当前业务日 ensure/物化 `daily_deadlines`**（过去无行不猜；未来不自动物化；见 §5.6），`due_reminder_at = max(day_start, deadline_at − lead)`（不早于当日 00:00）；tick 在 `[due_reminder_at, day_end)` 内首个触发即发（可晚于 deadline 但仍在同一业务日）；`timezone` 首次物化后不可改（409）。不按部门/个人设不同截止，不支持在线改 cron。 | 备选：其他业务时区或部署级固定时区；部门/个人不同截止；按浏览器时区（不推荐：汇总/提醒需统一业务日）；保留"tick 落窗"方案并强制 lead≥tick 或为 tick 整数倍（则 1–4 分钟 lead 要拒绝，跨零点仍难处理）；运营后台改 cron；多时区。影响：业务日/时区口径、设置与 `daily_deadlines`、提醒触发实现；测试必须覆盖 lead 1/4/720、跨零点、tick 抖动/迟到。 |
+| **P-5** | 提醒规则与"交齐"如何定义？ | 未提交：从每日固化的 `due_reminder_at` 起到当日结束（`day_end`）前，首个 tick 对"在岗且今日无任何版本"的本人发一次；**允许 tick 抖动/迟到导致截止后同一业务日内才补发**（不跨业务日；lead 1–4 也能命中）。交齐：截止后按冻结快照的**部门**，该组应报全部已有任意版本（**含迟交**）→ 该组负责人（+配置角色）一次；回溯昨天仅当 `daily_deadlines` 行已存在；不向负责人推未交名单；重复 tick 不重发；零应报不发。 | 备选：到截止才发提醒；多级升级提醒；未交也通知负责人；提交即触发交齐（快照未定前可能误报）；交齐只算"按时提交"；坚持"只能截止前发"则必须拒绝 lead<5 并单独设计跨零点（推荐接受同日 catch-up，换取 1–720 全范围可用）。影响：去重 key、job 逻辑、通知噪音与管理预期。 |
 | **P-6** | 汇总页"在岗"派生数据是否要有 presence 权限？ | 不需要 `presence:board:view`：`report` scope + `report:daily:view` 足够；只返回 `onDuty/expected` 布尔，**不**返回 presence 状态 key/label/remark/区间/记录 id。 | 备选：额外要求 `presence:board:view`（角色需同时配 presence scope；可能卡住产品需要的日报汇总）；或隐藏在岗列仅显示应报（需求明确要"今天哪些人在位"）。影响：授权组合、presence 读方法的安全面、角色配置文档。 |
 | **P-7** | 新增哪些权限点？汇总是否独立权限？ | 新增 `report:daily:view`（查看+汇总共用，`report` scope 控制）与 `report:daily-settings:manage`；不设独立 summary 权限；定义权限复用 forms 的。 | 备选：加 `report:daily-summary:view` 单独控制汇总（角色组合更细但更易误配）；或把设置合并进 view。影响：API guard、角色模板、`seed` 与测试。 |
 | **P-8** | HR"默认不看但可配置"如何实现？ | 不建 HR 专属权限/开关：**HR 保留员工基线权限**（`report:daily:create`、`report:daily:view`、`forms:record:submit/view`、`forms:report-definition:view`）与 `report` 缺省 self，因此能看/填本人日报；"默认不看"只表示**不配置 `report=company`**（看不到他人）。要看全公司：管理员确保 `report:daily:view` + `forms:record:view`，并把 `report` 设为 `company`；职责权限（`forms:report-definition:manage`、`report:daily-settings:manage`）按需另给。多角色取最宽需告知管理员。 | 备选：不给 `report:daily:view`（会让 HR 连本人日报也 403，**不推荐**）；新增 HR 专属权限/专用开关（产品要求中并无此物）；或 seed HR 角色（M5 明确不 seed 非管理员）。影响：配置步骤/培训、数据范围模型一致性、潜在误配。 |
