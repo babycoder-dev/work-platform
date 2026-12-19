@@ -199,9 +199,10 @@ M9: 在位状态 v2（RFC docs/rfc/m9-presence-v2.md，2026-07-01 Accepted）—
     gateway 宿主适配器创建 append 表单记录并一次落 `form_record_id`
   └ M9-3a 已合并：PR #33（`e515966`，2026-07-15），getBoard 名册反转 + 扩 listEmployeesByScope
   └ M9-3b 已合并：PR #39（`b45d319`，2026-10-05），M9-3a 声明的 web 回归窗口已关闭
-  └ M9-4（Excel 导出）Pending：选型审查已入库（docs/research/xlsx-dependency-evaluation.md，推荐
-    write-excel-file@4.1.1；与 RFC §5.4 的 exceljs 预设存在偏差声明，落地前须评审确认）
-  └ M9-5（交付验证）Pending：M9 整段退出的门禁（#39 已合并，可开工）
+  └ M9-4（Excel 导出）In Progress：任务包已评审通过并合入（PR #51，`260ad1f`，2026-12-19）；xlsx 选型按推荐：
+    首选 write-excel-file 当前 4.1.x（≥4.1.18，候选 4.1.20；先复审锁版，不通过回退 exceljs 4.4.0）；
+    记录门按 M9 RFC §9-C / `forms:record:view`（§13 已加 2026-12-19 勘误）
+  └ M9-5（交付验证）Pending：M9 整段退出的门禁（M9-4 完成后开工）
 
 下一棒（2026-10-05 产品负责人拍板）：
   └ M9-5 关闭 M9 后进入 M10 日报。该顺序本就是 ADR-0005 既定序列，且 ADR-0006「决策」1 明写
@@ -210,7 +211,8 @@ M9: 在位状态 v2（RFC docs/rfc/m9-presence-v2.md，2026-07-01 Accepted）—
     日报的逐级汇总会把它们同时拉进真实负载，是给"平台抽象是否成立"补第二个数据点成本最低的切片
   └ M12 可靠事件与多进程基建（vNext 起点）本次明确不提前启动：ADR-0006 已声明 vNext 与 M10/M11
     并行、互不阻塞，提前启动等于为当前不存在的规模问题做重投入
-  └ M10 目前既无 RFC 也无任务包（docs/rfc/ 下无 m10-*.md），因此下一个具体切片是 M10-0 RFC
+  └ 2026-12-19：M10-0 RFC 已 Accepted（PR #52，`96c9406`，`docs/rfc/m10-daily-report.md`）；
+    P-1 ～ P-15 全部按推荐口径拍板；M10 实施依赖 M9-5 关闭 M9，之后按 RFC §13 开 M10-1 任务包
 
 2026-10-05 已结算：本地 main 对齐 origin/main（`e515966`）；M9-3b → PR #39（已合并 `b45d319`）；
   仓库整理 → PR #40（已合并 `0ac99d3`）；证据见 verification-log「M9 Close-out and Repository Alignment」
@@ -348,7 +350,7 @@ M8 整段退出；下一步进入 M9 在位状态 v2。照片 / 重字段编辑 
 | M9-2  | 自助登记 v2 + forms 泛化      | Done        | 2026-07-07 完成；激活 `presence.status.<key>` + 注册/seed `forms:presence-definition:*`；forms create/by-id 按 slot dataType 做 subject 范围门；presence 出站端口经 gateway `@Global()` 宿主适配器创建 append 记录并一次落 `form_record_id`；普通员工角色配置三件套 = `presence:status:create` + `forms:record:submit` + `forms:presence-definition:view`；详见 verification-log `M9-2 Self-Registration v2 + Forms Generalization`                                                                                                                     |
 | M9-3a | 看板实时化后端（§7.5 收口）   | Done        | 2026-07-15 合并（PR #33，`e515966`）：getBoard 名册 LEFT JOIN 活跃离岗记录（无记录=在岗缺省）+ `PlatformEmployeeLookupPort.listEmployeesByScope` + 实时部门过滤 + `PresenceBoardEntryDto` statusLabel + 条件化 seed；security-baseline §8.2/§16 已扩。发布窗口已由 M9-3b 合并关闭。 |
 | M9-3b | web v2（presence + platform） | Done        | 2026-10-05 合并（PR #39，`b45d319`）：看板 v2 消费 `PresenceBoardEntryDto`（label 驱动、在岗缺省行）+ 自助登记 v2（字典驱动 + 动态轻字段表单 + 本人信息块零 HTTP）+ 状态字典管理页（菜单 uuid 106）+ `PresenceSection` 语义迁移（record:null→在岗缺省、hidden 不迁移）+ 解除 web skip spec；唯一后端增点 = `getEmployeeStatus` 附 `statusLabel?`；三页 L2 验收完成；Codex 自动审查 1 条 P1 已修。详见 verification-log `M9 Close-out and Repository Alignment`。 |
-| M9-4  | Excel 导出                    | Pending     | presence api 后端同步生成（xlsx 依赖过三方审查）+ 可选列 + forms 列逐 subject 过 forms 记录门 + 导出审计                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| M9-4  | Excel 导出                    | In Progress | 任务包评审通过（PR #51，2026-12-19）；xlsx 选型按推荐（write-excel-file 4.1.x 先复审锁版）；presence api 同步生成 + 可选列 + forms 列逐 subject 记录门 + 导出审计 + 64 MiB 载荷预算；实现中                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | M9-5  | 交付验证                      | Pending     | 类比 M8-6：verify(:full)/docker + 假绿核查 + smoke + RFC §14/§15 对账 + 文档总同步                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 ## 7. 当前阻塞项
@@ -415,6 +417,7 @@ M8 整段退出；下一步进入 M9 在位状态 v2。照片 / 重字段编辑 
 | 档案字段级自动注入（待映射契约）                                                             | Pending | 当前动态表单不推断档案字段值；待 forms/presence 定义映射契约明确后实现。                                                                     |
 | 本人信息块职务/手机展示                                                                      | Pending | M9-3b 只用 runtime `getCurrentUser()` 的姓名、工号和部门；需扩 `employees/me` 镜像后再展示 title/mobile。                                  |
 | [Presence follow-up] 归档 key 的活跃记录展示不对称                                           | Pending | 人页抽屉按 D-1 `includeArchived` 显 label；看板只用 active 字典映射，归档 key 回退裸 key。收敛需改 getBoard，留后续切片。                  |
+| [Presence follow-up] `getBoard`/`listActiveRecords` 未按 `status_types.is_default` 排除活跃缺省记录 | Pending | M10-0 RFC P-3 复核发现：与 M9「在岗 = 无活跃非缺省记录」口径不一致；M10 新只读方法必须显式过滤（含历史缺省记录）；修复 getBoard 留 M9 follow-up（安全评审）。 |
 
 ### 7.7 早期待确认项（2026-10-07 迁自 `docs/archive/open-questions.md`）
 
