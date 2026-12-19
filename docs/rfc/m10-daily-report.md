@@ -2,9 +2,9 @@
 
 ## 状态
 
-**Proposed（待第二轮独立评审）**（P-1 ～ P-15 已按推荐口径拍板；尚未 Accepted，第二轮独立评审通过前不得按已批准实施）｜ 起草 2026-12-19 ｜ 依据 `docs/product-requirements.md` §2、§3、§4.6、§7、§8，`docs/adr/0005-product-replan-roadmap.md`，`docs/adr/0006-vnext-roadmap.md`，`docs/rfc/m9-presence-v2.md`，`docs/rfc/m6-dynamic-forms-file-storage.md`，`docs/rfc/m7-notification-scheduler.md`，`docs/rfc/m5-roles-permissions-admin.md`
+**Accepted（2026-12-19）**（P-1 ～ P-15 已按推荐口径拍板；两轮独立评审通过）｜ 起草 2026-12-19 ｜ 依据 `docs/product-requirements.md` §2、§3、§4.6、§7、§8，`docs/adr/0005-product-replan-roadmap.md`，`docs/adr/0006-vnext-roadmap.md`，`docs/rfc/m9-presence-v2.md`，`docs/rfc/m6-dynamic-forms-file-storage.md`，`docs/rfc/m7-notification-scheduler.md`，`docs/rfc/m5-roles-permissions-admin.md`
 
-> **拍板记录（2026-12-19）**：产品负责人确认 **P-1 ～ P-15 全部采用 §17 推荐口径（不是备选）**，无遗留未决项。关键接受版本：**P-2** 一份 header + 多版本，允许当天多次修订（含截止后，标 `is_late`）、不补报其他日期；**P-4** 企业业务时区**默认/建议 `Asia/Shanghai`**（首次 PUT 可选任意合法 IANA；尚无 `daily_deadlines` 行前可改）、默认 `deadlineTime=18:00`、`due_reminder_lead_minutes=30`（1–720）、两个 report job **每 1 分钟 tick `* * * * *`**，并接受 P-4 的显式时区配置门控、lead 下界、DST `compatible` resolver 等全项；**P-15** 按业务时区周一至周五应报、节假日/调休由 `workdays` + `excludedDates`/`extraWorkdays` 例外表维护。其余 P-1/P-3/P-5–P-14 均按 §17 推荐口径；逐项决定见 §17。本记录是拍板结果，不改变评审状态：当前仍为 **Proposed（待第二轮独立评审）**。
+> **拍板记录（2026-12-19）**：产品负责人确认 **P-1 ～ P-15 全部采用 §17 推荐口径（不是备选）**，无遗留未决项。关键接受版本：**P-2** 一份 header + 多版本，允许当天多次修订（含截止后，标 `is_late`）、不补报其他日期；**P-4** 企业业务时区**默认/建议 `Asia/Shanghai`**（首次 PUT 可选任意合法 IANA；尚无 `daily_deadlines` 行前可改）、默认 `deadlineTime=18:00`、`due_reminder_lead_minutes=30`（1–720）、两个 report job **每 1 分钟 tick `* * * * *`**，并接受 P-4 的显式时区配置门控、lead 下界、DST `compatible` resolver 等全项；**P-15** 按业务时区周一至周五应报、节假日/调休由 `workdays` + `excludedDates`/`extraWorkdays` 例外表维护。其余 P-1/P-3/P-5–P-14 均按 §17 推荐口径；逐项决定见 §17。本记录是拍板结果，本 RFC 已于 2026-12-19 经两轮独立评审通过并转 **Accepted**。
 
 > **依赖与启动条件**：依赖 M6（forms 定义/记录/快照、`report.daily` 槽位）、M7（站内通知 + 调度）与 M9-5（关闭 M9）。`docs/foundation-progress.md` 记录 2026-10-05 产品负责人拍板：**M9-5 关闭 M9 后进入 M10 日报**（ADR-0005 的既定顺序；ADR-0006 明写 M9 → M10 → M11 不动）。本 RFC 起草**不**代表 M9 已退出；在 M9-5 关闭 M9 前不启动 M10 实现。
 >
@@ -12,7 +12,9 @@
 >
 > **拍板结果速览（2026-12-19，均按推荐口径；完整口径、备选与影响见 §17）**：P-1 板块/字段结构 · P-2 每天一份与修订/迟交/补报 · P-3 应报名单快照时点 · P-4 截止时间/时区/调度粒度 · P-5 提醒规则与"交齐"定义 · P-6 汇总"在岗"派生数据的授权 · P-7 权限点拆分 · P-8 HR 默认不看如何配置 · P-9 交齐提醒额外接收人配置位置 · P-10 默认日报模板与空定义行为 · P-11 字段类型与附件范围 · P-12 是否做导出 · P-13 汇总正文呈现方式 · P-14 离职/转出员工历史可见性 · P-15 应报日期（工作日/节假日）口径。
 >
-> 首轮独立评审与产品负责人逐项拍板已完成（2026-12-19）；尚需第二轮独立评审（需求/边界 + 安全/权限），通过后再转 Accepted。在第二轮评审通过前不得按已批准实施；结论落入本文件 §17/§18 后再开 M10-1 任务包。
+> 首轮 + 第二轮独立评审与产品负责人逐项拍板均已完成（2026-12-19），本 RFC 转为 **Accepted**。M10 实施按依赖条件（M9-5 关闭 M9）启动，随后按 §13 开 M10-1 任务包。
+>
+> **第 11 稿（2026-12-19）**：第二轮独立评审通过（3 条 P1/3 条 P2 已修订并复核），状态由 Proposed 转 **Accepted**。
 >
 > **修订记录（2026-12-19，第 2 稿）**：按首轮独立评审意见修订——时区改为由 P-4 决定（现已拍板默认/建议 `Asia/Shanghai`，租户可配置合法 IANA）；HR 保留员工基线（默认只看本人，不看他人）；提醒触发改为 `daily_deadlines`/`due_reminder_at` 确定性方案（lead 1–4/720、跨零点、tick 抖动/迟到）；新增 `daily_deadlines` 统一"当日死线"，改设置只对下一应报日生效；in-memory 调度默认列为必改；presence 新读方法显式按 `is_default` 排除缺省态（含历史缺省记录）并登记 M9 看板 follow-up；DTO 补 `currentIsLate` 与 `lateRevisions`；counts 与 `snapshot.expectedCount` 口径分离；不支持字段改为后端白名单拒绝；Nx 例外表述收紧为"仅 import `PlatformModule` 注入平台端口"。
 >
@@ -763,7 +765,7 @@ export interface SubmitDailyReportInputDto {
 
 | 切片 | 范围 | 依赖 | 备注 |
 | --- | --- | --- | --- |
-| **M10-0** | 本 RFC：两轮独立评审（需求/边界 + 安全/权限）、逐项拍板、Accepted 并更新 §17/§18。 | — | 无代码；本文件即交付。 |
+| **M10-0** | 本 RFC：两轮独立评审（需求/边界 + 安全/权限）、逐项拍板、Accepted 并更新 §17/§18 —— 已完成（2026-12-19）。 | — | 无代码；本文件即交付。 |
 | **M10-1** | report 后端骨架与数据地基：contract 补 DTO/events/permissions/manifest（前端 manifest）、新建 `modules/report/api`；`report.*` **9 张业务表**（daily_settings / daily_deadlines / daily_reports / daily_report_versions / daily_report_orphans / daily_submit_outbox / daily_rosters / daily_expected_members / reminder_dispatches）+ `schema_migrations`；`db:migrate:report` + `db:setup` 接入 + 双 repo；权限：新增 `report:daily:view`、`report:daily-settings:manage`，active manifest 只放日报权限（weekly 不进 seed）、改 seed 守护测试；**`GET settings` 读权限为 view OR settings manage，用 report 本地 `ReportDailySettingsReadGuard`；PUT 仍 manage**；**设置显式配置门控（无行=未配置；GET `configured:false` 建议不落库；首次 PUT 必须带合法 timezone 才建行且不物化；未配置读写 409 / scheduler 跳过）+ 仅当前业务日 ensure/物化、过去无 deadline 行 → 历史不可用、设置变更固化当日死线（§5.6）**；`reminder_dispatches` 的 lease 字段（`claimed_at`/`lease_expires_at`/`attempts`）；`daily_submit_outbox` 的 audit/event state 字段；**Nx 唯一例外** `scope:report → scope:platform`（仅 import `PlatformModule` 注入平台端口，不得 import 其他模块或 platform 内部路径）；审计接入；security-baseline 新敏感数据/新端口评估（如端口在后续切片才加则在对应切片补）。 | M6/M7/M9-5 关闭 M9 | 安全敏感；security-reviewer；无 UI。 |
 | **M10-2** | 填报与读取后端：gateway report 宿主适配器（forms）→ `FormsService.createRecord/getRecordById`；提交/我的日报/详情 API；`daily_reports`/`daily_report_versions` 版本写入（**事务内 `pg_advisory_xact_lock` 后再检查/创建 header；唯一约束兜底，唯一键冲突有界重试为下一版本**）；**`daily_submit_outbox` 同事务 + 提交后 dispatch/at-least-once/重试（audit→event；提交成功不受后置失败影响）**；**`daily_report_orphans` 孤儿台账 + `report.daily.submit.orphaned` 审计告警**；**forms `createRecord` 可选 `onPersisted` 回调 + report 适配器捕获 recordId（forms audit/event 失败 orphan）**；**后端字段类型白名单**（读取 `report.daily` 当前定义按 §5.1 拒绝不支持类型）；`firstIsLate`/`currentIsLate` 与审计/`report.daily.submitted` 事件（经 outbox）；`/me`、`/reports` 的 `date<today` 无 `daily_deadlines` 行 → 409 历史不可用；forms 门/scope 映射；forms service spec + e2e + 单测 + 并发/孤儿（report 与 forms 后置）注入测试 + outbox 故障注入。 | M10-1 | 安全敏感（跨模块 forms 门/审计事件边界/本人授权/并发）；**唯一改 forms 的切片**。 |
 | **M10-3** | 应报名单与汇总后端：presence 只读方法（**显式按 `status_types.is_default` 排除缺省态，含历史缺省记录；不改 `getBoard`**）+ gateway presence 适配器；platform 名册 + `matchesScope` 汇总；应报名单快照表/冻结服务（幂等、按 `daily_deadlines.deadline_at` 时刻）；summary API（可见行 counts + `snapshot.expectedCount` 口径；`date<today` 无 `daily_deadlines` 行 → 409 历史不可用，不补写过去行）；按 P-1 等已拍板口径落地；PG 集成、e2e 双向范围断言；登记 M9 看板 follow-up。 | M10-2 | 安全敏感（scope/派生在岗/平台端口）；security-reviewer。 |
@@ -833,7 +835,7 @@ export interface SubmitDailyReportInputDto {
 
 ## 17. 已拍板问题清单（2026-12-19，全部按推荐口径）
 
-> **拍板结论（2026-12-19）**：产品负责人确认 P-1 ～ P-15 **全部采用下列"决定（按推荐口径）"**；"备选与影响"仅留作历史记录，不再讨论。**无其他未决产品项。** 以下各项自 2026-12-19 起生效；状态仍为 **Proposed（待第二轮独立评审）**，第二轮评审通过后再转 Accepted。
+> **拍板结论（2026-12-19）**：产品负责人确认 P-1 ～ P-15 **全部采用下列"决定（按推荐口径）"**；"备选与影响"仅留作历史记录，不再讨论。**无其他未决产品项。** 以下各项自 2026-12-19 起生效；本 RFC 已于 2026-12-19 经第二轮独立评审通过并转 **Accepted**。
 
 | 编号 | 已拍板问题 | 决定（按推荐口径） | 备选与影响（历史记录） |
 | --- | --- | --- | --- |
@@ -869,7 +871,7 @@ export interface SubmitDailyReportInputDto {
 8. **部署与业务时区**：按产品/现有口径，本期只做内网、单企业部署、无移动端、无外网。**P-4 已拍板：默认/建议企业业务时区为 `Asia/Shanghai`，首次 PUT 可选任意合法 IANA、首个 `daily_deadlines` 行前可改**（PRD/M9 原先无此约定；`docs/rfc/m4-presence-mvp.md` 只约定 UTC 存储 + 浏览器时区展示）；`deadlineTime` 默认 18:00、`due_reminder_lead_minutes` 默认 30（1–720）、每 1 分钟 tick；首次配置门控与 DST 规则见 §5.6 与 D15。
 9. **安全基线强制**：新增敏感数据字段、新增平台只读端口、数据范围/授权语义变化时，`docs/security-baseline.md` 同变更更新并过 security-reviewer（§16）；统一错误信封；审计不写敏感全文；通知 SSE 事实源沿用 M7。
 10. **范围锁定（需求明示）**：周报本期不做（预留）；git-diff 本期不做（预留数据）；审批联动属 M11；外部 IM 属 vNext；导出按 P-12 已拍板不纳入 M10（产品 §4.6 未列）；未来若做另案。
-11. **流程**：本文件状态为 **Proposed（待第二轮独立评审）**；首轮评审与 P-1 ～ P-15 拍板已完成（§17），尚需第二轮独立评审。第二轮评审通过前不写实现代码、不把本文件当已接受规格；通过后按流程更新为 Accepted。
+11. **流程**：本文件已于 2026-12-19 经首轮 + 第二轮独立评审通过，并按 P-1 ～ P-15 拍板结果转为 **Accepted**；M10 实施在 M9-5 关闭 M9 后按 §13 推进。
 
 ---
 
