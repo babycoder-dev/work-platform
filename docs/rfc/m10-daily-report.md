@@ -511,7 +511,7 @@ export interface SubmitDailyReportInputDto {
 | PUT | `/api/report/daily/settings` | `report:daily-settings:manage` | 更新业务时区（首次物化前才可改；之后 409）/截止时间/提醒开关/提前分钟/额外 role codes；deadline/lead 改动先固化当日 `daily_deadlines`，只对下一应报日生效；校验并审计。 |
 
 - **定义与表单**（不在 `/api/report` 下，复用 forms 既有 API，前端直接调用）：`GET /api/forms/definitions/report.daily`（`forms:report-definition:view`）、`PUT /api/forms/definitions/report.daily`（`forms:report-definition:manage`，body `{revision, fields}`）。不在 report 侧再包一层代理。
-- **带 `date` 读接口的统一历史规则（初稿）**：`date = today` 可以 ensure 当天的 `daily_deadlines`（tick/读取/提交首次需要时）；`date < today` **只读**已有的 `daily_deadlines` 行，没有行就 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`（`details: { reportDate, reason: 'DAILY_DEADLINE_NOT_MATERIALIZED' }`），不能拿当前设置重新计算历史截止；`date > today` 400 `REPORT_DAILY_INVALID_DATE`。历史有 deadline 行但无冻结快照时，summary 可按该行 deadline 回退 live 并标 `rosterFrozen:false`（未冻结），不是不可用。未来日期提前配置在 M10 不提供；若后续加入，必须先显式存在 `daily_deadlines` 行。 
+- **带 `date` 读接口的统一历史规则（初稿）**：`date = today` 可以 ensure 当天的 `daily_deadlines`（tick/读取/提交首次需要时）；`date < today` **只读**已有的 `daily_deadlines` 行，没有行就 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`（`details: { reportDate, reason: 'DAILY_DEADLINE_NOT_MATERIALIZED' }`），不能拿当前设置重新计算历史截止；`date > today` 400 `REPORT_DAILY_INVALID_DATE`。历史有 deadline 行但无冻结快照时，summary 可按该行 deadline 回退 live 并标 `rosterFrozen:false`（未冻结），不是不可用。未来日期提前配置在 M10 不提供；若后续加入，必须先显式存在 `daily_deadlines` 行。
 - 提交 API 由 DTO 白名单校验（`dtoValidationPipe` + class-validator；未知字段/重复 fieldKey 拒绝；`definitionRevision` 为非负整数；values 大小与字段限制最终由 forms 校验，超限 400）。错误不返回 forms/stack/内部路径。
 - 本期 summary 不分页（产品规模几百人，且返回范围内完整名册）；如超出规模再在后续切片加分页/上限。所有响应字段用 contract DTO；不返回数据库行。
 - 示例（非规范、仅示意）：
