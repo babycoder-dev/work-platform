@@ -224,7 +224,7 @@ M10 的退出标准（`docs/foundation-blueprint.md` M10）："数据范围对�
 - `GET /api/report/daily/settings` 在**未配置**时仍返回 200：`configured:false` + 服务端建议默认值（时区建议取自 P-4 拍板结果），**不写 `daily_settings`、不写 `daily_deadlines`**；`configured:false` 时这些字段只是展示建议，不是已生效配置。
 - `PUT /api/report/daily/settings`（`report:daily-settings:manage`）**首次成功才插入 `daily_settings` 行**；首次 PUT 必须带**合法 IANA `timezone`**（缺失/非法 → 400 `REPORT_DAILY_SETTINGS_INVALID`）。首次 PUT 本身**不**物化 `daily_deadlines`。
 - 配置前：`me` / `summary` / `reports/:subjectId` / `POST submissions` 等需要当日死线的读写接口一律 **409 `REPORT_DAILY_SETTINGS_NOT_CONFIGURED`**（`GET /settings` 例外，用于引导管理员配置），优先于日期/历史/表单错误判断；scheduler 遇到未配置企业**整体跳过**（不 ensure `daily_deadlines`、不冻结、不发提醒、不补历史）。
-- 配置后：首次 tick / 日期读 / 提交按所选 `timezone` 物化今天 `daily_deadlines`（之后时区规则同下）。**只要尚无任何 `daily_deadlines` 行，`timezone` 仍可 PUT 修改（“首日定稿前可改”）**；一旦存在任何 `daily_deadlines` 行，再 PUT 改 `timezone` → 409。默认建议值不会提前落库，因此不会把非默认时区租户锁死。 
+- 配置后：首次 tick / 日期读 / 提交按所选 `timezone` 物化今天 `daily_deadlines`（之后时区规则同下）。**只要尚无任何 `daily_deadlines` 行，`timezone` 仍可 PUT 修改（“首日定稿前可改”）**；一旦存在任何 `daily_deadlines` 行，再 PUT 改 `timezone` → 409。默认建议值不会提前落库，因此不会把非默认时区租户锁死。
 
 **当日死线（`report.daily_deadlines`，初稿）——所有判断的唯一来源**：
 
