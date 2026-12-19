@@ -2,6 +2,74 @@
 
 ## 2026-12-19
 
+### M9-4 Presence Board Excel Export
+
+**Change set**
+
+- Implemented M9-4 on `feat/m9-4-presence-excel-export` (PR #54, rebased onto `51cb99e`; implementation tip before this docs commit `835004a`), per the reviewed task package `docs/tasks/m9-4-presence-excel-export.md` (PR #51 → `260ad1f`).
+- Added `GET /api/presence/board/export` in `PresenceBoardController`: `@RequirePermissions(presence:board:view)` only (no new permission), whole-query DTO validation (whitelisted comma-separated `columns`, optional `includeFormFields=true|false`, unknown query fields 400), fixed column order, server-generated UTC-dated filename, and `StreamableFile` with xlsx `Content-Type` / `Content-Disposition` (ASCII fallback + RFC 5987 `filename*`) / `Content-Length` / `Cache-Control: no-store` / `X-Content-Type-Options: nosniff`.
+- Extracted the shared `loadBoardData` read path from `getBoard` (roster → scope → active records); export prechecks `roster.length` before `listActiveRecords` (10,000-row cap) and calls the new `sumActiveRecordTextBytes` aggregate before loading active records for the 64 MiB base budget, re-checks with `measureBasePayloadBytes` after items exist, and passes the remaining budget to forms. `getBoard` behavior is unchanged and never calls the aggregate.
+- Added `presence-board-export.workbook.ts`: base-column mapping, `(slotKey, fieldKey)` dynamic forms columns (`statusLabel · fieldLabel`), per-type value formatting, formula-injection escaping and XML-control stripping, `type: String`/finite `Number` cells only, 100-dynamic-column / 500,000-cell guards before rendering, `measureBasePayloadBytes`, and the `write-excel-file/node` adapter (header bold, fixed widths, wrap on remark/dynamic columns; header-only xlsx for 0 rows).
+- Added the forms batch read used only through the host adapter: `FormsService.getViewableRecordsByIds` authorizes on metadata first (`forms:record:view` + per-`dataType` `resolveScope` + realtime department `matchesScope`), then reads values serially in ≤16-ID chunks, admits each record only while `usedBytes + recordBytes <= maxPayloadBytes`, and stops without throwing on overflow. Added repository methods `findRecordsByIds` (metadata only) and `findRecordsWithValuesByIds` (chunked, sorted values) to both in-memory and Postgres repositories; `FormsPort` declares the service method. No new forms HTTP route.
+- Extended `PresenceFormsLinkPort` with `getStatusFormRecords` (local narrow DTOs, read options, `usedBytes`, `budgetExceeded`); `GatewayPresenceFormsLink` builds the actor from the real `currentUser`, keeps only `presence.status.*` employee records, passes budget results through unchanged and maps only `NotFoundException` to an empty result.
+- Added `@work/http-client.download()`: GET with existing base URL/query/auth/tenant/trace headers (no JSON content type, caller may override `Accept`), non-2xx JSON envelope via `ApiError` (`COMMON_HTTP_ERROR` fallback, never a blob), 401 `onUnauthorized`, Blob + normalized content type, safe filename parsing (`filename*` UTF-8 preferred, quoted fallback, path/control-character sanitization). Existing request/SSE behavior untouched.
+- Added the presence web export entry: API-client `exportBoard` with xlsx MIME check, `PresenceBoardExportModal` (7 base columns default-selected, forms group default off, disabled/empty states, exporting lock, inline `role=alert`), page header `导出 Excel` button, Blob download via temporary anchor + URL revoke, `导出文件已生成` toast; CSS uses design tokens only.
+- Dependency change: exact-pinned `write-excel-file@4.1.20` in `modules/presence/api` and dev-only `fflate@0.8.4` in `modules/presence/api` + `apps/gateway-api` (lockfile adds only the reviewed closure). Root `test:e2e` enumeration 11 → 12 with `apps/gateway-api/src/presence-board-export.e2e-spec.ts`. No DDL, migration, seed, permission, manifest or data-scope change; changed files match §3 of the task package (docs per §7).
+
+**Dependency review (2026-12-19)**
+
+- Sources: npm registry `https://registry.npmjs.org/write-excel-file/4.1.20`, `https://registry.npmjs.org/archiver-node/9.0.1`, `https://registry.npmjs.org/fflate/0.8.4`; publisher CHANGELOG `https://unpkg.com/write-excel-file@4.1.20/CHANGELOG.md`; current evidence is the 2026-12-19 addendum in `docs/research/xlsx-dependency-evaluation.md` (the 4.1.1-era review is not used).
+- Exact lock: **`write-excel-file@4.1.20`** (MIT, `engines.node >=18`; runtime deps `fflate ^0.8.4` + `archiver-node ^9.0.1`; no optional/peer deps; no lifecycle scripts) → **`archiver-node@9.0.1`** (MIT, `engines.node >=20`; fixes `readdir-glob`) → **`readdir-glob@4.0.0`** (Apache-2.0, `>=20`); **`fflate@0.8.4`** (MIT). The pre-existing 2026-12-19 task-package decision (PR #51) confirmed the `write-excel-file` library family; this implementation-side review on 2026-12-19 verified and pinned the exact 4.1.20 candidate after registry/CHANGELOG/closure/license/audit/Node 22 checks (confirmers: task-package review 2026-12-19 + implementation review 2026-12-19).
+- Full resolved closure: **39 packages**, **31 new lockfile entries** (remaining 8 already present in the base lock at the same versions); lockfile diff is 31 additions / 0 removals with no unrelated version changes; no `xlsx` / `exceljs` / `xlsx-populate`; `pnpm.overrides` untouched. No install/preinstall/postinstall scripts and no native modules in the closure. Licenses: **MIT 25, Apache-2.0 11, BlueOak-1.0.0 2, BSD-3-Clause 1** (all permissive).
+- `pnpm audit --prod --registry https://registry.npmjs.org/` on the isolated candidate closure: **pass — “No known vulnerabilities found”**. Whole-worktree `pnpm audit --prod` reports **42 pre-existing advisories** (4 low / 15 moderate / 20 high / 3 critical across 18 modules such as `@babel/core`, `body-parser`, `multer`, `vite`, `react-router`, `ws`); auditing the `260ad1f` baseline lockfile with the same registry gives the identical 42 / same modules, and none is in the new closure. The configured npmmirror registry exposes no audit endpoint, so the npmjs registry was queried explicitly.
+- `pnpm licenses list --prod`: pass (exit 0) — the new closure appears with the licenses above.
+- `pnpm -r why write-excel-file|fflate|archiver-node|readdir-glob`: pass — `@work/presence-api → write-excel-file 4.1.20 → {fflate 0.8.4, archiver-node 9.0.1 → readdir-glob 4.0.0}`; `@work/gateway-api` reaches `write-excel-file` through `@work/presence-api` and declares dev `fflate 0.8.4`.
+
+**Validation**
+
+- `pnpm verify`: pass (exit 0) — unit 61 files / 429 passed (41 skipped = the 5 PostgreSQL-gated files for the normal gate), web 40 files / 145 passed, default e2e **12 files / 69 passed** (the new `presence-board-export.e2e-spec.ts` = 6 tests; enumeration 11 → 12), plus lint, typecheck, build and `check:repo` (`fidelity`, `evidence`, `goal`, `skills`, `doc-refs`, `branch`).
+- `DATABASE_URL=postgresql://work:work@localhost:5432/work_platform RUN_POSTGRES_INTEGRATION=true RUN_POSTGRES_E2E=true PLATFORM_BOOTSTRAP_ADMIN_PASSWORD=admin123 pnpm verify:full`: pass (exit 0) — unit 66 files / 470 passed (no skips), web 40/145, default e2e 12/69, PostgreSQL integration **5 files / 41 passed** (presence 11 incl. the new `sumActiveRecordTextBytes` aggregate; forms 5 incl. the new batch test; no skips), PostgreSQL e2e **3 files / 16 passed** (`presence.e2e-spec.ts` 8 tests incl. the new Postgres export case; no skips).
+- `pnpm install --frozen-lockfile`: pass (exit 0); `pnpm install --frozen-lockfile --offline`: pass (exit 0) after the store was populated.
+- `pnpm docker:build`: pass (exit 0) — gateway-api, platform-api, im-adapter-api, realtime-gateway and workbench-shell built from `infra/docker/Dockerfile.node-service` on `node:22-bookworm-slim` (v22.23.1) with `pnpm install --frozen-lockfile`.
+- Node 22.24.0 (portable win-x64) targeted vitest (workbook + http-client specs): pass — 2 files / 24 tests.
+- `pnpm evidence`: pass (exit 0); `git diff --check`: pass.
+
+**Limit, budget and security-regression evidence**
+
+- `PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED` near-limit cases: service tests cover the base precheck via `sumActiveRecordTextBytes` before `listActiveRecords` (no `listActiveRecords` / forms / workbook / audit called), the post-load `measureBasePayloadBytes` rejection (> 64 MiB with `includeFormFields:false`), forms `budgetExceeded:true`, forms overflow (`base + used > limit`), the exact `base + used === limit` boundary (allowed to render), and remaining budget ≤ 0 with candidates → forms-stage 413 without calling the forms port. All assert rejection before rendering and no success audit. 10,001 roster rows → 413 `PRESENCE_EXPORT_ROW_LIMIT_EXCEEDED` before `listActiveRecords`; 101 dynamic columns → 413 `PRESENCE_EXPORT_COLUMN_LIMIT_EXCEEDED`; 10,000 × 51 → 413 `PRESENCE_EXPORT_CELL_LIMIT_EXCEEDED` while 10,000 × 50 = 500,000 passes; 100 dynamic columns pass.
+- Chunked stop: `getViewableRecordsByIds` tests prove metadata-only Phase A (`findRecordsByIds` once; no values read), values chunks ≤ 16 (16 + 4) read serially (`maxInFlight = 1`, no prefetch), unauthorized IDs never passed to the values method, stop after a full chunk and mid-chunk, exact-budget and `S` / `S−1` boundaries using `Buffer.byteLength(JSON.stringify(record.values))`, and no audit/event writes. Repository tests cover metadata-without-values, value sorting, enterprise isolation and empty IDs; PostgreSQL integration runs the 16-ID chunk methods against the real database.
+- Real-xlsx assertions cover the formula matrix (`'=1+1`, `'+SUM(1,2)`, `'-2+3`, `@cmd`, leading whitespace/tab/CR), `constructor` / `toString` / prototype-key round-trips, illegal XML control characters, required OOXML entries, well-formed XML and absence of `<f>`; e2e unpacks `SECRET_D1` / `SECRET_D2`, scope isolation (department / company / self), board-only (no forms permission) base-only 200, 401/403/400 JSON envelopes with no xlsx headers, and the default/false `includeFormFields` paths.
+- Audit tests assert exactly one `presence.board.export` record per successful export with actor / enterprise / scope / base+forms columns / rowCount, no cell values (the audit payload JSON contains no secret value or name), and that an audit failure rejects instead of returning a file.
+
+**Node 22 benchmark (2026-12-19)**
+
+Local Node v22.24.0 (win-x64), temporary harness removed after the run; 3 runs per scenario, median of build-table + render; RSS delta measured with `--expose-gc`; values are 100-Chinese-character textarea snapshots with UUID-shaped `FormRecordValueDto` JSON; datasets include Chinese text, `constructor`/`toString`, illegal XML controls and long remarks. Payload = baseUsedBytes + formsUsedBytes, all ≤ 64 MiB.
+
+| Scenario | baseUsedBytes | formsUsedBytes | payload bytes (MiB) | median ms | max RSS delta | xlsx bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 rows × 7 base + 100 dynamic | 251,835 | 56,399,000 | 56,650,835 (54.03) | 1,704.9 | 67.6 MiB | 324,224 |
+| 5,000 rows × 7 base + 20 dynamic | 1,268,035 | 56,286,000 | 57,554,035 (54.89) | 1,700.4 | 27.6 MiB | 528,355 |
+| 10,000 rows × 7 base + 8 dynamic + 100-Chinese-char remark | 5,359,395 | 44,910,800 | 50,270,195 (47.94) | 1,290.0 | 17.2 MiB | 642,471 |
+| 10,000 rows × 7 base + 8 dynamic, near-budget long text | 20,100,912 | 44,910,800 | 65,011,712 (62.00) | 2,071.3 | 94.3 MiB | 854,055 |
+
+No OOM and no trigger-line breach (10 s single run / 256 MiB RSS delta); the near-budget case stays under the 64 MiB cap. Benchmark evidence is local Windows Node 22; the Docker build above exercised Node 22 install/build but did not rerun the timing harness inside Linux.
+
+**Fidelity gate**
+
+- A-class: `pnpm verify` → `pnpm check:repo` → `pnpm fidelity` pass (exit 0); new TSX contains no raw `<button>`/`<input>`/`<select>`, no emoji icons, CSS uses design tokens only; the exact §2.8 copy is asserted verbatim in `*.spec.tsx`.
+- B-class manual review + screenshots (desktop and narrow: board header, modal default all-selected, none-selected disabled, forms checked, exporting, 413 row/column/cell/payload errors, success toast): **待 lead 回填** (PR #54).
+
+**Security review**
+
+- Implementer self-check against task-package §2.10 (12 items) is covered by the unit/in-memory e2e/PostgreSQL tests above and summarized in PR #54; the independent security-reviewer conclusion: **待 lead 回填** (must be LGTM before merge).
+
+**Follow-ups**
+
+- Recorded in `docs/foundation-progress.md` §7.8: security-baseline §5.3 stale snapshot sentence (not touched), `presence.status_records.remark` registration-side length limit, export later-phase items (per-field selection / presets / templates / async / attachments), and `docs/research/README.md:42` stale 4.1.1 index summary.
+- PR #54 is open and M9-4 stays **In Progress** until merge; M9-5 remains the next slice.
+
+## 2026-12-19
+
 ### M9-4 Task Package and M10-0 RFC Reviews and Decisions
 
 **Change set**

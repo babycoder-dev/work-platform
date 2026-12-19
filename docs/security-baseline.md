@@ -274,6 +274,25 @@ M8-6 退出时仍保留一项多租户启用前必修的 High follow-up：员工
 enterpriseId 约束、404 防存在性泄露、失败审计与 memory/PostgreSQL/e2e 双实现验证。
 `POST /employees` 是否进一步受 `profile` 写范围约束为同切片的 Minor 语义决策。
 
+M9-4 在位看板导出（2026-12-19 追加）：
+
+- `GET /api/presence/board/export` 只要求 `presence:board:view`；导出基础列（姓名/工号/部门/状态/起止/备注）
+  随该权限，行范围完全由服务端 `resolveScope(currentUser,'presence')` 决定并按实时名册过滤，与
+  `GET /api/presence/board` 同源；请求不接受 userId / departmentId / enterpriseId / status 等范围参数，
+  额外 query 一律 400，不新增权限点或数据范围模型。
+- forms 填报列**逐条**经 forms 记录门：`forms:record:view` + 该记录 slot 的 `dataType`（`presence`）数据
+  范围 + 实时部门 `matchesScope`。无权 / 越权 / 记录不存在 / 与看板行不匹配一律留空，且不贡献动态列名；
+  缺 `forms:record:view` 仍是 200 仅基础列（不是 403）。**不得用 `presence:board:view` 代位 forms 门**；
+  `forms:presence-definition:view` 只授权定义模板的查看/配置，不是记录值门；不读 definition、不下载附件。
+- 导出受 64 MiB 聚合文本预算约束：基础侧计入全部已加载字符串（含未勾选的 `remark`；读活跃记录前用
+  `sumActiveRecordTextBytes` 聚合预检，取行后按实际字节再校）；forms 侧先只读元数据并授权，再按 ≤16 条
+  chunk 串行读 values，逐条累计、超限即停且不预取下一块。另限 10,000 行、100 个动态列、500,000 个数据区
+  单元格。超限统一 413（`PRESENCE_EXPORT_*_LIMIT_EXCEEDED`），不截断、不生成 xlsx、不写成功审计、
+  不返回部分文件。
+- 导出文本一律按字符串单元格写入并做公式注入转义（危险前导加 `'`、去非法 XML 控制字符），数字仅写有限
+  number；不写公式 / 宏 / 外部链接。成功响应头固定且文件名只由服务端固定词 + UTC 日期生成，不得含 CR/LF；
+  错误响应不得带 xlsx 头，也不得含未授权 forms 值或员工 PII。
+
 ## 6. 审计基线
 
 以下操作必须记录审计日志：
@@ -288,6 +307,7 @@ enterpriseId 约束、404 防存在性泄露、失败审计与 memory/PostgreSQL
 - 创建/修改部门。
 - 审批通过/驳回。
 - 在位状态变更。
+- 在位看板导出。
 - 日/周报提交、退回。
 - 系统配置变更。
 
@@ -315,6 +335,12 @@ metadata
 - 过大的请求体。
 - 敏感密钥。
 
+在位看板导出（M9-4）：每次成功导出写且仅写一条 `presence.board.export` 审计，含标准 actor 字段
+（`actorUserId` / `actorAccount`）、`enterpriseId`、规范化范围（`kind` / `departmentIds` /
+`degradedFromCustom`）、实际基础列与 forms 列集（`slotKey` / `fieldKey` / 输出 `label`）以及 `rowCount`；
+**不记录任何单元格值、整份文件或 forms 记录内容**，不记录姓名/工号等 PII 值；审计在返回文件之前
+`await`，审计失败则不返回成功文件（零行导出同样记一条）。
+
 ## 7. 输入校验与输出基线
 
 所有 request body 必须：
@@ -335,6 +361,18 @@ metadata
 - 分页。
 - 最大 page size。
 - 数据范围过滤。
+
+M9-4 导出输出基线（2026-12-19 追加）：
+
+- 导出 xlsx 的所有人工可控文本（基础字段、forms 值、动态表头 / 字段 label）一律以字符串单元格写入；
+  危险前导（前导空白后的 `=` / `+` / `-` / `@`，或前导 tab / CR）加 ASCII 单引号 `'`，去除非法 XML 1.0
+  控制字符；仅有限 `number` 写数字单元格；禁止 `type:'Formula'`、宏、外部链接 / 超链接关系。
+- 成功响应固定：`Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`、
+  `Content-Disposition`（ASCII `filename` 回退 + RFC 5987 `filename*=UTF-8''...`）、`Content-Length`、
+  `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`；文件名只由服务端固定词 + UTC 日期生成，
+  不接受客户端文件名或列名，头值不得含 CR/LF。
+- 错误响应只走统一 JSON 错误信封，不得带 xlsx 成功头或部分文件；错误 message / details 不含 forms 值或
+  员工 PII。导出 xlsx 只含已授权记录的字段值与标签，不得出现未授权 forms 值 / 列名、隐藏工作表或外部关系。
 
 ## 8. 数据库安全
 
@@ -544,3 +582,8 @@ M1 之后新增：
 - 引入 OpenIM SDK 到客户端。
 - 新增敏感数据字段。
 - 扩 platform 进程内只读端口面（`@work/platform-contract` 暴露的进程内只读端口新增方法或返回字段）。
+
+M9-4 评估结论（2026-12-19）：本切片未改权限 / 数据范围模型、未新增敏感字段或 platform 读端口，因此
+**不新开 ADR/RFC**；但它确实新增了「看板基础列 + forms 填报值」的导出外发面与 forms 批量读取路径，
+故上述 §5.3 / §6 / §7 的导出条款为本切片的交付项，不得视为可跳过；合并前须由独立 security-reviewer
+按任务包 §2.10 的 12 条逐条核验。

@@ -122,6 +122,7 @@ GET    /api/presence/status-records
 GET    /api/presence/status-records/by-employee/:employeeId
 POST   /api/presence/status-records
 GET    /api/presence/board
+GET    /api/presence/board/export
 GET    /api/presence/status-types
 GET    /api/presence/status-types/all
 POST   /api/presence/status-types
@@ -147,6 +148,24 @@ statusLabel / isDefault，并在存在活跃离岗记录时附 startAt / endAt /
 `statusLabel` 来自 presence 自有 `status_types` 字典。看板不下发 forms 填报值，`formRecordId` 只是 opaque id。
 该响应形态替换旧 `PresenceStatusRecordDto[]` 看板形态；presence web board 客户端迁移属于 M9-3b，M9-3a
 禁止单独合入生产/发布分支，须与 M9-3b 成对或紧接交付。
+
+M9-4 起，`GET /api/presence/board/export` 同步导出当前看板范围的 xlsx
+（`Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`，文件名只由服务端
+UTC 日期生成）。query 为 `columns`（必填、逗号分隔的基础列白名单：userName / employeeNo / departmentName /
+statusLabel / startAt / endAt / remark，输出恒按该固定顺序，缺值留空）与可选 `includeFormFields`
+（`true` / `false`，缺省 `false`）；不接受 userId / departmentId / enterpriseId / status 等任何范围参数，
+未知或多余 query 返回 400。行集与 `GET /api/presence/board` 同源，只由服务端
+`resolveScope(currentUser,'presence')` 决定；基础列随 `presence:board:view`，不新增权限点。
+`includeFormFields=true` 时，forms 动态列按每条记录经 presence 出站端口 → gateway 宿主适配器 →
+`FormsService.getViewableRecordsByIds` 逐条过 `forms:record:view` + 该记录 slot 的 `dataType`（`presence`）
+数据范围 + 实时部门；无权 / 不存在 / 不匹配的记录该行留空且不贡献列名，缺 `forms:record:view` 仍返回
+200 仅基础列（不是 403、不是 500）。无新 forms HTTP 路由，该批量服务方法仅宿主适配器消费。
+单次上限：10,000 行、100 个动态 forms 列、500,000 个数据区单元格（行 ×（所选基础列 + 动态列））以及
+64 MiB 聚合文本预算（base 全部字符串，含未选 `remark`，加 forms values 实际 JSON UTF-8 字节）；超限分别
+413 `PRESENCE_EXPORT_ROW_LIMIT_EXCEEDED` / `PRESENCE_EXPORT_COLUMN_LIMIT_EXCEEDED` /
+`PRESENCE_EXPORT_CELL_LIMIT_EXCEEDED` / `PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED`（details 含 limit，
+payload 另含 usedBytes / stage），不截断、不生成 xlsx、不写成功审计、不返回部分文件。
+成功导出记一条 `presence.board.export` 审计（actor / 范围 / 列集 / 行数，不含任何单元格值）。
 
 M9-3b 起，`GET /api/presence/status-records/by-employee/:employeeId` 返回
 `{ record, statusLabel? }`。`record` 为非空时，`statusLabel` 来自包含归档项的 presence 状态字典；

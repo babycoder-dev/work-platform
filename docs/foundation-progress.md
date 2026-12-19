@@ -24,7 +24,7 @@
 | M7 通知 + 定时任务调度      | 自研站内通知 + 调度                                                                                     | Done        | 通知（落库/已读未读/事件驱动生成/接收人可配）+ 调度基建 + SSE + 前端铃铛/卡片/触发点配置 UI 已交付，门禁就绪                                                                  |
 | UI 收口切片（M8 前）        | 地基三屏照设计稿像素级还原 + 设计还原度门禁                                                             | Done        | UI-1→UI-2/UI-3→UI-4 已交付；线性图标集 + Card/StatCard + 登录/外壳/工作台还原 + A 类门禁过；门禁纳入 development-workflow §7                                                  |
 | M8 人员 / 组织 / 档案       | 以人为中心的组织管理基座                                                                                | Done        | 部门管理 + 档案读写（写收口 + `profile` 写授权）+ 首登向导 + `profile.updated` 通知 + 近况记录 + 人页聚合已交付，门禁就绪；照片 / 重字段编辑 / 固定字段管理写 UI 结转后续切片 |
-| M9 在位状态 v2              | 在位作为人员管理切面，UX 一体                                                                           | In Progress | M9-3b 已合并（PR #39 → `b45d319`，M9-3a web 回归窗口已关闭）；剩 M9-4 Excel 导出与 M9-5 交付验证                                                                                   |
+| M9 在位状态 v2              | 在位作为人员管理切面，UX 一体                                                                           | In Progress | M9-3b 已合并（PR #39 → `b45d319`，M9-3a web 回归窗口已关闭）；M9-4 实现完成、验证通过（PR #54 待合并；`write-excel-file@4.1.20` 已锁版）；剩 M9-5 交付验证                                                                                   |
 | M10 日报                    | 组织层级汇总与数据范围                                                                                  | Pending     | 依赖 M6/M7                                                                                                                                                                    |
 | M11 审批工作流              | 流程类业务 + 跨模块事件                                                                                 | Pending     | 简单串签流 + 节点通知 + 联动在位                                                                                                                                              |
 | vNext（M12–M19）            | 事件基建 → IM → Agent 基座 → 任务/日历/会议室 → 多维表格 → 自动化+Agent v2（双轨序列）                  | Pending     | 2026-07 由 ADR-0006 重定义并激活规划；周报/桌面端/内网交付强化进 M20+ 预留桶；**M12-1 outbox 写入侧任务包 + ADR-0007 已就绪（独立评审全落修，待实现）**                       |
@@ -199,8 +199,9 @@ M9: 在位状态 v2（RFC docs/rfc/m9-presence-v2.md，2026-07-01 Accepted）—
     gateway 宿主适配器创建 append 表单记录并一次落 `form_record_id`
   └ M9-3a 已合并：PR #33（`e515966`，2026-07-15），getBoard 名册反转 + 扩 listEmployeesByScope
   └ M9-3b 已合并：PR #39（`b45d319`，2026-10-05），M9-3a 声明的 web 回归窗口已关闭
-  └ M9-4（Excel 导出）In Progress：任务包已评审通过并合入（PR #51，`260ad1f`，2026-12-19）；xlsx 选型按推荐：
-    首选 write-excel-file 当前 4.1.x（≥4.1.18，候选 4.1.20；先复审锁版，不通过回退 exceljs 4.4.0）；
+  └ M9-4（Excel 导出）In Progress：实现完成、验证通过，PR #54 待合并（任务包 PR #51，`260ad1f`，2026-12-19）；
+    2026-12-19 依赖复审后已精确锁版 write-excel-file@4.1.20（完整闭包 39 包，含 archiver-node@9.0.1 →
+    readdir-glob@4.0.0；新增闭包 audit 0 告警、许可 MIT/Apache-2.0/BSD-3-Clause/BlueOak-1.0.0，Node 22 基准通过）；
     记录门按 M9 RFC §9-C / `forms:record:view`（§13 已加 2026-12-19 勘误）
   └ M9-5（交付验证）Pending：M9 整段退出的门禁（M9-4 完成后开工）
 
@@ -350,7 +351,7 @@ M8 整段退出；下一步进入 M9 在位状态 v2。照片 / 重字段编辑 
 | M9-2  | 自助登记 v2 + forms 泛化      | Done        | 2026-07-07 完成；激活 `presence.status.<key>` + 注册/seed `forms:presence-definition:*`；forms create/by-id 按 slot dataType 做 subject 范围门；presence 出站端口经 gateway `@Global()` 宿主适配器创建 append 记录并一次落 `form_record_id`；普通员工角色配置三件套 = `presence:status:create` + `forms:record:submit` + `forms:presence-definition:view`；详见 verification-log `M9-2 Self-Registration v2 + Forms Generalization`                                                                                                                     |
 | M9-3a | 看板实时化后端（§7.5 收口）   | Done        | 2026-07-15 合并（PR #33，`e515966`）：getBoard 名册 LEFT JOIN 活跃离岗记录（无记录=在岗缺省）+ `PlatformEmployeeLookupPort.listEmployeesByScope` + 实时部门过滤 + `PresenceBoardEntryDto` statusLabel + 条件化 seed；security-baseline §8.2/§16 已扩。发布窗口已由 M9-3b 合并关闭。 |
 | M9-3b | web v2（presence + platform） | Done        | 2026-10-05 合并（PR #39，`b45d319`）：看板 v2 消费 `PresenceBoardEntryDto`（label 驱动、在岗缺省行）+ 自助登记 v2（字典驱动 + 动态轻字段表单 + 本人信息块零 HTTP）+ 状态字典管理页（菜单 uuid 106）+ `PresenceSection` 语义迁移（record:null→在岗缺省、hidden 不迁移）+ 解除 web skip spec；唯一后端增点 = `getEmployeeStatus` 附 `statusLabel?`；三页 L2 验收完成；Codex 自动审查 1 条 P1 已修。详见 verification-log `M9 Close-out and Repository Alignment`。 |
-| M9-4  | Excel 导出                    | In Progress | 任务包评审通过（PR #51，2026-12-19）；xlsx 选型按推荐（write-excel-file 4.1.x 先复审锁版）；presence api 同步生成 + 可选列 + forms 列逐 subject 记录门 + 导出审计 + 64 MiB 载荷预算；实现中                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| M9-4  | Excel 导出                    | In Progress | 任务包评审通过（PR #51，2026-12-19）；**实现完成、验证通过，PR #54 待合并**。2026-12-19 依赖复审后精确锁版 `write-excel-file@4.1.20`（39 包闭包，含 `archiver-node@9.0.1` → `readdir-glob@4.0.0`；`fflate@0.8.4` 为测试 devDependency）：presence api 同步生成 xlsx + 可选基础列 + forms 列逐 subject 记录门 + 导出审计 + 64 MiB 聚合载荷预算（另限 10,000 行 / 100 动态列 / 500,000 数据区单元格）；Node 22 四场景基准通过（10k 近预算 62.00 MiB 场景中位 2.07s、RSS 增量 94.3 MiB）。security-reviewer 独立结论与 B 类还原度截图待 lead 回填（见 verification-log `M9-4 Presence Board Excel Export`） |
 | M9-5  | 交付验证                      | Pending     | 类比 M8-6：verify(:full)/docker + 假绿核查 + smoke + RFC §14/§15 对账 + 文档总同步                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 ## 7. 当前阻塞项
@@ -433,6 +434,15 @@ M8 整段退出；下一步进入 M9 在位状态 v2。照片 / 重字段编辑 
 | Ubuntu 之外的 Linux 发行版优先级（统信 UOS / 麒麟 / RHEL）       | M20+ Linux 客户端前  | 同上                                                                   |
 | OpenIM 由平台团队还是基础设施团队维护部署                        | M13 启动前           | IM 运维归属，见 ADR-0008                                               |
 | IM 数据保留周期 / 敏感词过滤 / 消息归档 / 离职人员消息交接       | M14 前（法务相关项） | 部分已在 ADR-0008 拍板（聊天保留、agent 可读）；敏感词与离职交接仍未决 |
+
+### 7.8 M9-4 导出显式 Follow-up（2026-12-19）
+
+| 项                                                                                                 | 状态    | 处理                                                                                                                                                                                                                       |
+| -------------------------------------------------------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Docs follow-up] `docs/security-baseline.md` §5.3 仍写「`presence/board` 看板仍按在位记录的部门快照过滤」 | Pending | 与 M9-3a 已收口的「按实时名册部门过滤」事实不符；M9-4 只在 §5.3 追加导出条款、不顺手改该旧句，另立文档修订。                                                                                                                |
+| [Quality follow-up] `presence.status_records.remark` 登记路径无长度上限                           | Pending | M4 既有；导出 10,000 行 / 64 MiB 上限不能替代登记侧约束，后续单独评估截断/长度上限与迁移兼容。                                                                                                                             |
+| [Export follow-up] 逐 forms 字段选择、导出预设/持久化、模板/异步大导出/附件下载                   | Pending | RFC 的后做项，本切片不做（M9-4 仅基础可读表格 + 全部授权动态列 + 同步下载）。                                                                                                                                              |
+| [Docs follow-up] `docs/research/README.md:42` 的 M9-4 索引摘要仍写「推荐 `write-excel-file@4.1.1`」 | Pending | 2026-12-19 已在研究报告末尾追加补充复审 addendum 并更新任务包；该索引未改，后续文档收口时同步为「补充复审 / 已确认首选库族；精确版本实施前复审锁定为 `write-excel-file@4.1.20`」。 |
 
 ## 8. M4 在位管理 MVP
 
