@@ -10,6 +10,13 @@ export interface HttpRequestOptions {
   query?: Record<string, string | number | boolean | undefined>;
 }
 
+export interface HttpDownloadResult {
+  blob: Blob;
+  filename?: string;
+  /** Normalized lowercase media type without parameters (e.g. `application/pdf`). */
+  contentType?: string;
+}
+
 export interface SseStreamHandle {
   close(): void;
 }
@@ -39,5 +46,6 @@ export interface HttpClient {
     options?: HttpRequestOptions,
   ): Promise<TResponse>;
   delete<TResponse>(url: string, options?: HttpRequestOptions): Promise<TResponse>;
+  download(url: string, options?: HttpRequestOptions): Promise<HttpDownloadResult>;
   stream(url: string, options: SseStreamOptions): SseStreamHandle;
 }
