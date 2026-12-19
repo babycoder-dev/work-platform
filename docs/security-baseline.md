@@ -263,8 +263,8 @@ company > department_tree > department > self
   `PLATFORM_SCOPE_SERVICE` / `PlatformScopePort.matchesScope(subject, scope)`；`subject`
   只包含 id、enterpriseId、departmentId 等授权所需最小字段。forms 的
   `profile.employee` 记录读写用该谓词套用 `profile` 范围；presence 按人读端点先通过
-  platform employee lookup 读取 subject 实时部门，再用该谓词套用 `presence` 范围。既有
-  `presence/board` 看板仍按在位记录的部门快照过滤，待 M9 在位 v2 统一。
+  platform employee lookup 读取 subject 实时部门，再用该谓词套用 `presence` 范围。M9-3a 起
+  `presence/board` 按服务端 resolve 的实时员工名册部门过滤（记录快照仅审计 / 历史），M9-4 导出同源。
 
 近况记录的批量写授权沿用同一 `profile` 写范围规则，逐 subject 校验（见 M8-4）。
 

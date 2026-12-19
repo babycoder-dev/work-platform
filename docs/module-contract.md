@@ -118,7 +118,7 @@ M9-1 起 `presence.status.changed` 的 `status` 是开放字典 key，并随行�
 REST 风格：
 
 ```text
-GET    /api/presence/status-records
+GET    /api/presence/status-records/mine
 GET    /api/presence/status-records/by-employee/:employeeId
 POST   /api/presence/status-records
 GET    /api/presence/board
