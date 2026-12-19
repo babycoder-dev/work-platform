@@ -112,3 +112,58 @@
 - 已核对仓库 `docs/rfc/m9-presence-v2.md` 的导出约束、`AGENTS.md` 的三方依赖审查规则和 `package.json` 的 pnpm/Node 工程约束。
 - 未安装候选依赖；未执行 `pnpm add`、`pnpm install`、`pnpm audit`、Docker build 或 1 万行 benchmark。
 - “无投毒/接管历史”“Node 22 完全兼容”“完整 pnpm 解析树与 Docker 增量”均未被本次静态审查完全证明，实施前必须复核。
+
+---
+
+## 补充复审（addendum，2026-12-19）
+
+> 本节为**追加式复审**：不改写上方 2026-07-10 的审查日期、审查版本、比较矩阵与当时的历史结论；上方
+> `write-excel-file@4.1.1` 的推荐只代表当时版本。**自 2026-12-19 起，4.1.1 的旧审查结论已不能作为
+> M9-4 的实施或锁定依据。**
+>
+> 复核日期：2026-12-19（Asia/Taipei）。本次只核对 npm registry 与发布方 CHANGELOG，未安装依赖、未跑
+> audit/基准/Docker；没有把 registry 元数据当作完整 pnpm 解析树或安全结论。
+
+### 来源
+
+- npm registry 的 `latest` 元数据：<https://registry.npmjs.org/write-excel-file/latest>（2026-12-19 读取；
+  `version: 4.1.20`，`dist-tags.latest` 为 `4.1.20`）。
+- `write-excel-file@4.1.20` 的发布方 CHANGELOG：<https://unpkg.com/write-excel-file@4.1.20/CHANGELOG.md>。
+- 版本依赖差异用 npm registry 的对应版本元数据对照（4.1.1 / 4.1.2 / 4.1.4 / 4.1.18 / 4.1.20）：
+  4.1.1 只有 `fflate ^0.8.2`；4.1.2 起增加 `archiver-node`，4.1.18 起为 `fflate ^0.8.4` +
+  `archiver-node ^9.0.1`。
+
+### 当前事实
+
+| 版本 | registry 里的运行时直接依赖 | 与本次复审相关的事实 |
+| --- | --- | --- |
+| 4.1.1（旧审查版本） | `fflate ^0.8.2` | 原报告“只有一个运行时直接依赖 `fflate`”只对 4.1.1 成立，不能外推到当前版本。 |
+| 4.1.2 | `fflate ^0.8.2`、`archiver-node ^8.0.9` | CHANGELOG：修复单元格文本等于 JavaScript 对象原型属性名（如 `toString` / `constructor`）时输出错误；新增 `archiver-node` 依赖。 |
+| 4.1.4 | `fflate ^0.8.2`、`archiver-node ^8.0.9` | CHANGELOG：修复对非法 XML 字符的错误过滤。 |
+| 4.1.18 | `fflate ^0.8.4`、`archiver-node ^9.0.1` | CHANGELOG：`archiver-node` 8→9，修复 `readdir-glob` 依赖的安全问题；Node 支持仍声明 `>=18`，但 `archiver-node@9.0.1` 自己声明 `engines.node >=20`、依赖 8 个直接包（`async`、`is-stream`、`tar-stream`、`zip-stream`、`buffer-crc32`、`readdir-glob`、`normalize-path`、`readable-stream`）。 |
+| **4.1.20（当前 latest）** | `fflate ^0.8.4`、`archiver-node ^9.0.1` | registry：`license: MIT`、`engines.node: ">=18"`、`dist.unpackedSize: 2,410,975`；依赖链已不再只有 `fflate`。 |
+
+- 因此旧报告的“运行时直接依赖只有 `fflate`”及其“依赖面极小”的隐含判断，**不再适用于当前 `latest`**。
+  `archiver-node@9.0.1` 的完整依赖闭包（含 `readdir-glob` 等）必须重新锁定、
+  查许可证、跑 `pnpm audit --prod` 并测 Docker 体积；`pnpm.overrides`/传递依赖告警也要按最终锁版本核实。
+- `archiver-node@9.0.1` 的 `engines.node >=20` 与本项目 Node 22 生产镜像兼容，但比旧报告只检查的
+  `write-excel-file` 自身 `>=18` 更严格，Node 22 CI/Docker 必须作为硬门槛实测。
+- 旧报告在 2026-07-10 的“无直接漏洞/无命中”查询只针对 4.1.1 及其当时依赖，**不能覆盖 4.1.20、
+  `archiver-node` 或其传递链**。在本节重做核查并记录前，不得写“当前版本无漏洞”。
+- 文本类缺陷正好落在本切片的输入面：姓名、备注、表单文本和表单字段标签都来自用户/管理员内容，
+  `constructor`、`toString`、非法 XML 控制字符不是理论上的奇怪输入，必须作为回归用例。
+
+### 结论（取代上文“唯一推荐 write-excel-file@4.1.1”作为当前实施依据）
+
+1. **`write-excel-file@4.1.1` 的旧审查结论已过期，禁止据旧报告锁定/安装 4.1.1。**
+2. **下一候选**是 `write-excel-file` 当前 4.1.x 线：**≥4.1.18，截至 2026-12-19 的 latest 为 4.1.20**。
+   这只是待复审候选，不是已批准选型；不得自动跟随未来版本，也不得把“≥4.1.18”当作“已通过”。
+3. 实施第一步必须按候选的**精确版本**重做完整依赖复审并回填结论：完整 pnpm 解析树与 `dist.integrity`、
+   各包 license、install/postinstall 脚本与原生依赖、`pnpm audit --prod`/许可证扫描、SBOM/离线缓存、
+   Node 22 CI 与生产 Docker、`constructor`/`toString`/非法 XML 字符回归测试、1k/5k/10k 多列基准与
+   RSS/耗时/产物体积测量。只有全部通过评审，才允许安装并锁定精确版本；记录确认人与日期。
+4. 任一不通过（候选不可用、审计/许可/供应链未过、Node 22/Docker 失败、文本或打开文件回归失败、基准
+   不可接受）→ 回退到次选 `exceljs@4.4.0`，按其依赖链与流式/内存边界重新评审。回退不得顺手引入
+   异步任务，也不得把未经审查的传递依赖带进锁文件。
+5. 以上结论在 `docs/tasks/m9-4-presence-excel-export.md` 中执行；在复审完成并回填前，任务包保持
+   **“xlsx 偏差/版本待评审确认”** 状态，不宣称任何版本已获批。
