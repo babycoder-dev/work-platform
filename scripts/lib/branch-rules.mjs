@@ -13,11 +13,16 @@
 export const PROTECTED_BRANCH = 'main';
 
 /**
- * @param {{ branch: string, detached: boolean, dirty: boolean, ahead: number }} state
+ * @param {{ branch?: string, detached?: boolean, dirty?: boolean, ahead?: number, gitError?: string }} state
  * @returns {string[]} 问题列表（空数组=通过）
  */
 export function assess(state) {
   const problems = [];
+  if (state?.gitError) {
+    return [
+      `无法读取 git 状态（${state.gitError}）：不能把「git 不可用」当作 detached HEAD 或非 main 分支放行`,
+    ];
+  }
   if (!state || state.detached) return problems;
   if (state.branch !== PROTECTED_BRANCH) return problems;
 

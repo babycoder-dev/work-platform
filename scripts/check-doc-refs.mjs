@@ -13,10 +13,10 @@
 // 用法：node scripts/check-doc-refs.mjs [--verbose]
 // 退出码：0 = 通过；1 = 有悬空指针。
 
-import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { lintText } from './lib/doc-ref-rules.mjs';
+import { runGit } from './lib/git-command.mjs';
 
 const REPO = path.resolve(import.meta.dirname, '..');
 const VERBOSE = process.argv.includes('--verbose');
@@ -27,14 +27,17 @@ const SNAPSHOT_RELS = new Set(['docs/verification-log.md']);
 
 /** 从 git 历史里取出"曾经存在过、现已不在工作树"的路径集合。 */
 function removedPaths() {
-  const result = spawnSync('git', ['log', '--all', '--name-status', '--diff-filter=DR', '--format='], {
+  const result = runGit(['log', '--all', '--name-status', '--diff-filter=DR', '--format='], {
     cwd: REPO,
-    encoding: 'utf8',
     timeout: 120_000,
   });
   const removed = new Set();
-  if (result.status !== 0) return removed;
-  for (const line of (result.stdout ?? '').split(/\r?\n/)) {
+  if (!result.ok) {
+    console.error(`文档路径引用门禁：无法读取 git 历史（${result.error}）。`);
+    console.error('无法读取 git 历史时不能判「无悬空指针」；请修正 git 环境后重跑。');
+    process.exit(1);
+  }
+  for (const line of result.stdout.split(/\r?\n/)) {
     const parts = line.split('\t');
     if (parts.length < 2) continue;
     const [status, first] = parts;

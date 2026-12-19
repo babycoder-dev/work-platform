@@ -1,5 +1,35 @@
 # Verification Log
 
+## 2026-12-19
+
+### Agent Gate Fail-Loud Fix and M9 Status Board Stale Wording
+
+**Change set**
+
+- Added `scripts/lib/git-command.mjs` (`runGit`): captures git stdout/stderr through temp files instead
+  of child-process pipes, because this Windows sandbox rejects pipe creation (`spawnSync` returns
+  `EPERM`, `status=null`). It returns `{ ok: false, error }` on spawn failure, timeout or non-zero exit,
+  so callers cannot mistake "git did not run" for a clean result.
+- `scripts/check-branch.mjs` now uses `runGit` for branch/status/ahead checks; `assess()` accepts a
+  `gitError` and reports it as `[B1]` with exit 1. The previous `null` → detached-HEAD skip is removed.
+- `scripts/check-doc-refs.mjs` now exits 1 when git history cannot be read, instead of treating it as
+  "0 removed paths" and passing.
+- Added `scripts/lib/git-command.spec.mjs` (3 tests) and a `gitError` regression case in
+  `scripts/lib/branch-rules.spec.mjs`.
+- Fixed two stale M9-3b statements in `docs/foundation-progress.md` (§6 next-step block and the
+  narrative below it): PR #39 / `b45d319` merged 2026-10-05 (previously said 待评审 / 待开 PR 并合并);
+  also marked the M9-3a → M9-3b regression window closed.
+- Documented the fail-loud rule in `docs/agent-workflow.md` §2.
+
+**Validation**
+
+- `node scripts/check-branch.mjs`: pass — after the fix it reports `当前分支 fix/agents-git-gates-fail-loud`; before the fix it printed `detached HEAD（CI），跳过` while on `main`.
+- `node scripts/check-doc-refs.mjs --verbose`: pass — 90 files scanned, 27 removed paths in git history; before the fix it reported `git 历史中已移除路径 0 个`.
+- `pnpm vitest run --config vitest.config.mts scripts/lib/git-command.spec.mjs scripts/lib/branch-rules.spec.mjs scripts/lib/doc-ref-rules.spec.mjs`: pass — 3 files / 19 tests.
+- Negative test with git removed from PATH: `node scripts/check-branch.mjs` exit 1 and `node scripts/check-doc-refs.mjs` exit 1, both naming the missing git; before the fix both passed silently.
+- `pnpm vitest run --config vitest.config.mts scripts`: pass — 9 files / 108 tests.
+- `pnpm check:repo`: pass — fidelity 215 files, evidence form, goal, skills, doc-refs and branch gate.
+
 ## 2026-10-07
 
 ### P2 Documentation Governance

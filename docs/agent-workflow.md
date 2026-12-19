@@ -48,6 +48,10 @@
 **以上仓库级检查由 `pnpm check:repo` 聚合**（`pnpm verify` 与 CI 都只跑它一步）；单独调试时跑各自的
 script。新增检查加进 `check:repo` 即可，不必再加 CI 步骤。
 
+**门禁自身的运行前提也要显式失败**：`scripts/lib/git-command.mjs` 用临时文件捕获 git 输出（避开
+DSH 沙箱禁止 Node 子进程管道的 EPERM），`check-branch` 与 `check-doc-refs` 在 git 不可用或命令失败时
+直接 exit 1，不再把 `spawn` 失败当成 detached HEAD 或「0 个已移除路径」放行（2026-12-19 修复）。
+
 A 类规则的**边界**（未覆盖项，改动时需一并决策）：A3（关键文案逐字一致）由 `*.spec.tsx` 断言承担；
 A4 只覆盖 `padding|margin|gap|border-radius|box-shadow|font|font-size`（**单位覆盖全部 CSS 长度与百分比，
 含 vw/vh/ch/%，零值 `0` / `0px` / `0%` 豁免**），`letter-spacing` / `line-height` / `transform` 的取值口径

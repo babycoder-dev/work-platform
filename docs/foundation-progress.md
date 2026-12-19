@@ -212,8 +212,8 @@ M9: 在位状态 v2（RFC docs/rfc/m9-presence-v2.md，2026-07-01 Accepted）—
     并行、互不阻塞，提前启动等于为当前不存在的规模问题做重投入
   └ M10 目前既无 RFC 也无任务包（docs/rfc/ 下无 m10-*.md），因此下一个具体切片是 M10-0 RFC
 
-2026-10-05 已结算：本地 main 对齐 origin/main（`e515966`）；M9-3b → PR #39（待评审）；仓库整理 →
-  PR #40；证据见 verification-log「M9 Close-out and Repository Alignment」
+2026-10-05 已结算：本地 main 对齐 origin/main（`e515966`）；M9-3b → PR #39（已合并 `b45d319`）；
+  仓库整理 → PR #40（已合并 `0ac99d3`）；证据见 verification-log「M9 Close-out and Repository Alignment」
 ```
 
 M6-0 RFC 已 Accepted，M6-1 已交付 `modules/forms` / `modules/files` 的 contract + api 骨架、
@@ -239,9 +239,9 @@ data_type `presence`）、看板名册反转收口 §7.5（扩 `PlatformEmployee
 `85ea16d`，security-reviewer 独立二审通过）。**M9-2 自助登记 v2 + forms 泛化已交付**：
 presence 状态槽位已激活，记录 create/by-id 具备 slot dataType 范围门，登记经宿主适配器关联 append
 forms 记录。**M9-3a 看板实时化后端已合并**（PR #33，`e515966`；security-reviewer LGTM 八门全守 +
-正确性审查 0 Major，修复轮已核验）；**M9-3b web v2 已实现，待开 PR 并合并**
-（`docs/tasks/m9-3b-web-v2.md`，独立评审 1M/10m/7n 全落修）。M9-3a 的响应形态回归窗口在 M9-3b
-合并前仍保持开启，二者不得拆分发布。
+正确性审查 0 Major，修复轮已核验）；**M9-3b web v2 已合并**（PR #39，`b45d319`，2026-10-05；
+`docs/tasks/m9-3b-web-v2.md`，独立评审 1M/10m/7n 全落修）。M9-3a 的响应形态回归窗口已随
+M9-3b 合并关闭。
 
 **vNext 路线图已定（2026-07-06）**：`docs/adr/0006-vnext-roadmap.md` 把 vNext 重定义为
 M12–M19 双轨序列（可靠事件基建 → IM 基座/体验 → Agent 基座 → 任务/日历/会议室 → bitable
