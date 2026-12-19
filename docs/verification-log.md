@@ -69,11 +69,11 @@ No OOM and no trigger-line breach (10 s single run / 256 MiB RSS delta); the nea
 **Fidelity gate**
 
 - A-class: `pnpm verify` → `pnpm check:repo` → `pnpm fidelity` pass (exit 0); new TSX contains no raw `<button>`/`<input>`/`<select>`, no emoji icons, CSS uses design tokens only; the exact §2.8 copy is asserted verbatim in `*.spec.tsx`.
-- B-class manual review + screenshots (desktop and narrow: board header, modal default all-selected, none-selected disabled, forms checked, exporting, 413 row/column/cell/payload errors, success toast): **待 lead 回填** (PR #54).
+- B-class manual review (local headless Chrome CDP, 1440×1000 desktop + 390×844 narrow; local-only screenshots `.tmp/shots/01-board.png` … `08-modal-413-error.png`, not committed): reviewed the board header `导出 Excel` entry, modal default (7 base columns selected, forms unchecked), all-base-deselected disabled + warning, forms checked, exporting lock (`导出中…`), `导出文件已生成` toast, and the 413 payload-budget inline `role=alert` state against the design tokens and existing board/organization component patterns (L2, no dedicated design). Desktop layout keeps the warning/error copy inside the modal; the 390px viewport keeps the modal at 370px with `documentElement.scrollWidth === innerWidth === 390` and no horizontal overflow. No blocking visual issue found. The row/column/cell 413 codes share the same JSON-error UI path (covered by service tests); the screenshots capture the payload-budget error as the representative 413 state.
 
 **Security review**
 
-- Implementer self-check against task-package §2.10 (12 items) is covered by the unit/in-memory e2e/PostgreSQL tests above and summarized in PR #54; the independent security-reviewer conclusion: **待 lead 回填** (must be LGTM before merge).
+- Independent security-reviewer (`m9-4-security-reviewer`, read-only) reviewed the implementation against task-package §2.10's 12 items: **LGTM, no P0/P1**, all 12 passed (authorization/scope, forms gate not downgraded, record pairing, missing-permission/error handling, audit, no over-disclosure, formula-injection/headers, 64 MiB budget/chunked reads, module boundary/no DDL, dependency closure, regression). P2 items were addressed in `4b38ab9` (UUID normalization, adapter permission precheck instead of blanket NotFound catch, zero-row audit/10k/HTTP-failure tests, lockfile `libc` noise revert, dependency-review nuance); a follow-up recheck on that diff confirmed **LGTM maintained**. Independent code review also found no P0/P1 and confirmed the P2 fixes; the remaining Modal accessibility, concurrency throttle and TOCTOU items are registered in `docs/foundation-progress.md` §7.8.
 
 **Follow-ups**
 
