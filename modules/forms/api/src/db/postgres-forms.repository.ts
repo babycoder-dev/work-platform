@@ -395,6 +395,63 @@ export class PostgresFormsRepository implements FormsRepository {
     };
   }
 
+  async findRecordsByIds(enterpriseId: string, ids: string[]): Promise<FormRecordDto[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    const result = await this.pool.query<FormRecordRow>(
+      `
+        SELECT ${FORM_RECORD_COLUMNS}
+        FROM forms.form_records
+        WHERE enterprise_id = $1 AND id = ANY($2::uuid[])
+        ORDER BY created_at ASC, id ASC
+      `,
+      [enterpriseId, ids],
+    );
+    return result.rows.map(mapRecord);
+  }
+
+  async findRecordsWithValuesByIds(
+    enterpriseId: string,
+    ids: string[],
+  ): Promise<FormRecordDto[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    const recordResult = await this.pool.query<FormRecordRow>(
+      `
+        SELECT ${FORM_RECORD_COLUMNS}
+        FROM forms.form_records
+        WHERE enterprise_id = $1 AND id = ANY($2::uuid[])
+        ORDER BY created_at ASC, id ASC
+      `,
+      [enterpriseId, ids],
+    );
+    const records = recordResult.rows.map(mapRecord);
+    if (records.length === 0) {
+      return [];
+    }
+    const valueResult = await this.pool.query<FormRecordValueRow>(
+      `
+        SELECT ${FORM_RECORD_VALUE_COLUMNS}
+        FROM forms.form_record_values
+        WHERE enterprise_id = $1 AND record_id = ANY($2::uuid[])
+        ORDER BY record_id, sort_order_snapshot ASC
+      `,
+      [enterpriseId, ids],
+    );
+    const valuesByRecordId = new Map<string, FormRecordValueDto[]>();
+    for (const row of valueResult.rows) {
+      const list = valuesByRecordId.get(row.record_id) ?? [];
+      list.push(mapValue(row));
+      valuesByRecordId.set(row.record_id, list);
+    }
+    return records.map((record) => ({
+      ...record,
+      values: valuesByRecordId.get(record.id) ?? [],
+    }));
+  }
+
   async findRecordBySubject(
     enterpriseId: string,
     slotKey: FormRecordDto['slotKey'],

@@ -219,6 +219,39 @@ export class InMemoryFormsRepository implements FormsRepository {
     };
   }
 
+  async findRecordsByIds(enterpriseId: string, ids: string[]): Promise<FormRecordDto[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    const wanted = new Set(ids);
+    return this.records
+      .filter((record) => record.enterpriseId === enterpriseId && wanted.has(record.id))
+      .map((record) => ({ ...record }));
+  }
+
+  async findRecordsWithValuesByIds(
+    enterpriseId: string,
+    ids: string[],
+  ): Promise<FormRecordDto[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    const wanted = new Set(ids);
+    return this.records
+      .filter((record) => record.enterpriseId === enterpriseId && wanted.has(record.id))
+      .map((record) => ({
+        ...record,
+        values: this.values
+          .filter((value) => value.enterpriseId === enterpriseId && value.recordId === record.id)
+          .sort((a, b) => a.sortOrderSnapshot - b.sortOrderSnapshot)
+          .map((value) => ({
+            ...value,
+            value: copyJson(value.value),
+            displaySnapshot: copyJson(value.displaySnapshot),
+          })),
+      }));
+  }
+
   async findRecordBySubject(
     enterpriseId: string,
     slotKey: FormRecordDto['slotKey'],

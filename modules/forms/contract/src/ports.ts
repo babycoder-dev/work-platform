@@ -39,4 +39,17 @@ export interface FormsPort {
    * whether a form record exists.
    */
   getRecord(actor: FormActorContext, recordId: string): Promise<FormRecordDto>;
+  /**
+   * Batch read for host adapters that export form values. Each record is
+   * authorized individually: record:view permission + the slot data type scope
+   * resolved for the current user + the subject's realtime department.
+   * Values are read in chunks after authorization so an oversized payload stops
+   * early instead of materializing every record first.
+   */
+  getViewableRecordsByIds(
+    actor: FormActorContext,
+    currentUser: CurrentUserDto,
+    recordIds: string[],
+    options: { maxPayloadBytes: number },
+  ): Promise<{ records: FormRecordDto[]; usedBytes: number; budgetExceeded: boolean }>;
 }

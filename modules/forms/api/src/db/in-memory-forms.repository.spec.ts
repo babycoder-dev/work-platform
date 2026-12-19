@@ -101,4 +101,159 @@ describe('InMemoryFormsRepository', () => {
       }),
     ).rejects.toThrow('FORM_RECORD_NOT_FOUND');
   });
+
+  it('batch-reads metadata without values and isolates by enterprise', async () => {
+    const repository = new InMemoryFormsRepository();
+    const definition = await repository.createDefinition({
+      enterpriseId: 'ent-a',
+      slotKey: 'presence.status.leave',
+      ownerModule: 'presence',
+      createdBy: 'user-a',
+    });
+    const first = await repository.createRecord({
+      enterpriseId: 'ent-a',
+      definitionId: definition.id,
+      slotKey: definition.slotKey,
+      definitionRevision: definition.revision,
+      subjectType: 'employee',
+      subjectId: 'employee-a',
+      submittedBy: 'user-a',
+    });
+    const second = await repository.createRecord({
+      enterpriseId: 'ent-a',
+      definitionId: definition.id,
+      slotKey: definition.slotKey,
+      definitionRevision: definition.revision,
+      subjectType: 'employee',
+      subjectId: 'employee-b',
+      submittedBy: 'user-a',
+    });
+    await repository.createDefinition({
+      enterpriseId: 'ent-b',
+      slotKey: 'presence.status.leave',
+      ownerModule: 'presence',
+      createdBy: 'user-b',
+    });
+    const otherDefinition = (await repository.findDefinitionBySlotKey(
+      'ent-b',
+      'presence.status.leave',
+    ))!;
+    const otherEnterprise = await repository.createRecord({
+      enterpriseId: 'ent-b',
+      definitionId: otherDefinition.id,
+      slotKey: otherDefinition.slotKey,
+      definitionRevision: otherDefinition.revision,
+      subjectType: 'employee',
+      subjectId: 'employee-a',
+      submittedBy: 'user-b',
+    });
+    await repository.createRecordValue({
+      enterpriseId: 'ent-a',
+      recordId: first.id,
+      fieldKey: 'dest',
+      fieldLabelSnapshot: '目的地',
+      fieldTypeSnapshot: 'text',
+      value: '上海',
+      sortOrderSnapshot: 1,
+    });
+
+    const metadata = await repository.findRecordsByIds('ent-a', [first.id, second.id, 'missing']);
+    expect(metadata.map((record) => record.id)).toEqual([first.id, second.id]);
+    for (const record of metadata) {
+      expect(record).not.toHaveProperty('values');
+    }
+
+    await expect(repository.findRecordsByIds('ent-a', [])).resolves.toEqual([]);
+    await expect(repository.findRecordsByIds('ent-a', ['missing'])).resolves.toEqual([]);
+    await expect(
+      repository.findRecordsByIds('ent-a', [otherEnterprise.id]),
+    ).resolves.toEqual([]);
+    await expect(repository.findRecordsWithValuesByIds('ent-a', [])).resolves.toEqual([]);
+  });
+
+  it('batch-reads records with values sorted by sortOrderSnapshot in one call', async () => {
+    const repository = new InMemoryFormsRepository();
+    const definition = await repository.createDefinition({
+      enterpriseId: 'ent-a',
+      slotKey: 'presence.status.leave',
+      ownerModule: 'presence',
+      createdBy: 'user-a',
+    });
+    const first = await repository.createRecord({
+      enterpriseId: 'ent-a',
+      definitionId: definition.id,
+      slotKey: definition.slotKey,
+      definitionRevision: definition.revision,
+      subjectType: 'employee',
+      subjectId: 'employee-a',
+      submittedBy: 'user-a',
+    });
+    const second = await repository.createRecord({
+      enterpriseId: 'ent-a',
+      definitionId: definition.id,
+      slotKey: definition.slotKey,
+      definitionRevision: definition.revision,
+      subjectType: 'employee',
+      subjectId: 'employee-b',
+      submittedBy: 'user-a',
+    });
+    await repository.createDefinition({
+      enterpriseId: 'ent-b',
+      slotKey: 'presence.status.leave',
+      ownerModule: 'presence',
+      createdBy: 'user-b',
+    });
+    const otherDefinition = (await repository.findDefinitionBySlotKey(
+      'ent-b',
+      'presence.status.leave',
+    ))!;
+    const otherEnterprise = await repository.createRecord({
+      enterpriseId: 'ent-b',
+      definitionId: otherDefinition.id,
+      slotKey: otherDefinition.slotKey,
+      definitionRevision: otherDefinition.revision,
+      subjectType: 'employee',
+      subjectId: 'employee-c',
+      submittedBy: 'user-b',
+    });
+
+    await repository.createRecordValue({
+      enterpriseId: 'ent-a',
+      recordId: first.id,
+      fieldKey: 'second',
+      fieldLabelSnapshot: '第二',
+      fieldTypeSnapshot: 'text',
+      value: 'B',
+      sortOrderSnapshot: 20,
+    });
+    await repository.createRecordValue({
+      enterpriseId: 'ent-a',
+      recordId: first.id,
+      fieldKey: 'first',
+      fieldLabelSnapshot: '第一',
+      fieldTypeSnapshot: 'text',
+      value: 'A',
+      sortOrderSnapshot: 10,
+    });
+    await repository.createRecordValue({
+      enterpriseId: 'ent-a',
+      recordId: second.id,
+      fieldKey: 'only',
+      fieldLabelSnapshot: '唯一',
+      fieldTypeSnapshot: 'text',
+      value: 'C',
+      sortOrderSnapshot: 5,
+    });
+
+    const records = await repository.findRecordsWithValuesByIds('ent-a', [
+      second.id,
+      first.id,
+      'missing',
+      otherEnterprise.id,
+    ]);
+    expect(records.map((record) => record.id)).toEqual([first.id, second.id]);
+    expect(records[0].values?.map((value) => value.fieldKey)).toEqual(['first', 'second']);
+    expect(records[1].values?.map((value) => value.fieldKey)).toEqual(['only']);
+    expect(records.map((record) => record.id)).not.toContain(otherEnterprise.id);
+  });
 });
