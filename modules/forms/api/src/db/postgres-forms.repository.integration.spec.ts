@@ -305,6 +305,114 @@ describe.skipIf(!runPostgresIntegration)('PostgresFormsRepository integration', 
       ),
     ).resolves.toBeUndefined();
   });
+
+  it('batch-reads metadata without values and values for a 16-id chunk, scoped by enterprise', async () => {
+    const enterpriseId = randomUUID();
+    const otherEnterpriseId = randomUUID();
+    const definition = await repository.createDefinition({
+      enterpriseId,
+      slotKey: 'presence.status.leave',
+      ownerModule: 'presence',
+      createdBy: userOne,
+    });
+    const otherDefinition = await repository.createDefinition({
+      enterpriseId: otherEnterpriseId,
+      slotKey: 'presence.status.leave',
+      ownerModule: 'presence',
+      createdBy: userTwo,
+    });
+
+    const recordIds: string[] = [];
+    for (let index = 0; index < 16; index += 1) {
+      const record = await repository.createRecord({
+        enterpriseId,
+        definitionId: definition.id,
+        slotKey: definition.slotKey,
+        definitionRevision: definition.revision,
+        subjectType: 'employee',
+        subjectId: randomUUID(),
+        submittedBy: userOne,
+      });
+      recordIds.push(record.id);
+      await repository.createRecordValue({
+        enterpriseId,
+        recordId: record.id,
+        fieldKey: 'second',
+        fieldLabelSnapshot: '第二字段',
+        fieldTypeSnapshot: 'text',
+        value: `second-${index}`,
+        sortOrderSnapshot: 20,
+      });
+      await repository.createRecordValue({
+        enterpriseId,
+        recordId: record.id,
+        fieldKey: 'first',
+        fieldLabelSnapshot: '第一字段',
+        fieldTypeSnapshot: 'text',
+        value: `first-${index}`,
+        sortOrderSnapshot: 10,
+      });
+    }
+    const otherEnterpriseRecord = await repository.createRecord({
+      enterpriseId: otherEnterpriseId,
+      definitionId: otherDefinition.id,
+      slotKey: otherDefinition.slotKey,
+      definitionRevision: otherDefinition.revision,
+      subjectType: 'employee',
+      subjectId: randomUUID(),
+      submittedBy: userTwo,
+    });
+    await repository.createRecordValue({
+      enterpriseId: otherEnterpriseId,
+      recordId: otherEnterpriseRecord.id,
+      fieldKey: 'only',
+      fieldLabelSnapshot: '唯一',
+      fieldTypeSnapshot: 'text',
+      value: 'other-enterprise',
+      sortOrderSnapshot: 1,
+    });
+
+    const metadata = await repository.findRecordsByIds(enterpriseId, [
+      ...recordIds,
+      otherEnterpriseRecord.id,
+      '00000000-0000-4000-8000-000000000000',
+    ]);
+    expect(metadata).toHaveLength(16);
+    expect(metadata.map((record) => record.id).sort()).toEqual([...recordIds].sort());
+    for (const record of metadata) {
+      expect(record).not.toHaveProperty('values');
+    }
+
+    const chunk = await repository.findRecordsWithValuesByIds(enterpriseId, [
+      ...recordIds,
+      otherEnterpriseRecord.id,
+    ]);
+    expect(chunk).toHaveLength(16);
+    expect(chunk.map((record) => record.id).sort()).toEqual([...recordIds].sort());
+    for (const record of chunk) {
+      expect(record.values?.map((value) => value.fieldKey)).toEqual(['first', 'second']);
+    }
+    expect(chunk.flatMap((record) => record.values ?? []).map((value) => value.value)).not.toContain(
+      'other-enterprise',
+    );
+
+    await expect(repository.findRecordsByIds(enterpriseId, [])).resolves.toEqual([]);
+    await expect(repository.findRecordsWithValuesByIds(enterpriseId, [])).resolves.toEqual([]);
+    await expect(
+      repository.findRecordsWithValuesByIds(enterpriseId, [otherEnterpriseRecord.id]),
+    ).resolves.toEqual([]);
+
+    // Postgres UUIDs are case-insensitive on input but are returned lowercase; the
+    // service normalizes caller ids so uppercase callers still hit the same record.
+    const uppercaseId = recordIds[0].toUpperCase();
+    await expect(repository.findRecordsByIds(enterpriseId, [uppercaseId])).resolves.toEqual([
+      expect.objectContaining({ id: recordIds[0] }),
+    ]);
+    const uppercaseChunk = await repository.findRecordsWithValuesByIds(enterpriseId, [uppercaseId]);
+    expect(uppercaseChunk).toHaveLength(1);
+    expect(uppercaseChunk[0].id).toBe(recordIds[0]);
+    expect(uppercaseChunk[0].values?.map((value) => value.fieldKey)).toEqual(['first', 'second']);
+  });
 });
 
 async function withTestUnitOfWork<T>(pool: Pool, operation: (uow: UnitOfWork) => Promise<T>): Promise<T> {

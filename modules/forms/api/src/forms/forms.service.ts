@@ -40,6 +40,7 @@ import {
   type EmployeeLookupDto,
   type PlatformAuditPort,
   type PlatformEmployeeLookupPort,
+  type PlatformScope,
   type PlatformScopePort,
   type ScopeSubject,
 } from '@work/platform-contract';
@@ -54,6 +55,8 @@ import type { FormFieldInputDto, UpdateFormDefinitionDto } from './forms.dto';
 const PROFILE_EMPLOYEE_SLOT_KEY = 'profile.employee';
 const PROFILE_EMPLOYEE_SUBJECT_TYPE = 'employee';
 const FAILURE_AUDIT_TEXT_MAX_LENGTH = 128;
+export const FORMS_EXPORT_READ_CHUNK_SIZE = 16;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @Injectable()
 export class FormsService {
@@ -383,6 +386,121 @@ export class FormsService {
     }
     await this.loadAuthorizedSubject(currentUser, record.subjectId, slot.dataType);
     return record;
+  }
+
+  /**
+   * Host-adapter batch read for exports. Authorization happens on metadata only
+   * (permission, slot data type scope and realtime department) before any value
+   * is loaded; values are then read in serial <=16-record chunks and accounted
+   * byte-for-byte so the caller can stop at its aggregate payload budget.
+   */
+  async getViewableRecordsByIds(
+    actor: FormActorContext,
+    currentUser: CurrentUserDto,
+    recordIds: string[],
+    options: { maxPayloadBytes: number },
+  ): Promise<{ records: FormRecordDto[]; usedBytes: number; budgetExceeded: boolean }> {
+    requirePermission(actor, formsPermissions.recordView);
+
+    const maxPayloadBytes = normalizeMaxPayloadBytes(options.maxPayloadBytes);
+    const ids: string[] = [];
+    const seenIds = new Set<string>();
+    for (const recordId of recordIds) {
+      if (!UUID_PATTERN.test(recordId)) continue;
+      // Postgres returns UUIDs in lowercase; normalize before dedupe/lookup so a
+      // valid uppercase caller id cannot silently miss the canonical record.
+      const normalizedId = recordId.toLowerCase();
+      if (seenIds.has(normalizedId)) continue;
+      seenIds.add(normalizedId);
+      ids.push(normalizedId);
+    }
+    if (ids.length === 0) {
+      return { records: [], usedBytes: 0, budgetExceeded: false };
+    }
+
+    // Phase A: metadata only, then per-record authorization.
+    const metadata = await this.repository.findRecordsByIds(actor.enterpriseId, ids);
+    const metadataById = new Map(metadata.map((record) => [record.id, record]));
+    const candidates: Array<{ record: FormRecordDto; slot: FormSlotDefinition }> = [];
+    for (const id of ids) {
+      const record = metadataById.get(id);
+      if (!record) continue;
+      const slot = resolveFormSlot(record.slotKey);
+      if (!slot) continue;
+      if (record.subjectType !== slot.subjectType) continue;
+      candidates.push({ record, slot });
+    }
+    if (candidates.length === 0) {
+      return { records: [], usedBytes: 0, budgetExceeded: false };
+    }
+
+    const scopes = new Map<FormSlotDefinition['dataType'], PlatformScope>();
+    for (const { slot } of candidates) {
+      if (scopes.has(slot.dataType)) continue;
+      scopes.set(slot.dataType, await this.scopeService.resolveScope(currentUser, slot.dataType));
+    }
+    const subjectIds = [...new Set(candidates.map(({ record }) => record.subjectId))];
+    const employees = await this.employeeLookup.listEmployeesByIds(
+      currentUser.enterpriseId,
+      subjectIds,
+    );
+    const employeeById = new Map(employees.map((employee) => [employee.id, employee]));
+    const authorized = new Set<string>();
+    for (const { record, slot } of candidates) {
+      const employee = employeeById.get(record.subjectId);
+      if (!employee) continue;
+      const scope = scopes.get(slot.dataType);
+      if (!scope) continue;
+      if (
+        !this.scopeService.matchesScope(
+          {
+            id: employee.id,
+            enterpriseId: currentUser.enterpriseId,
+            departmentId: employee.departmentId,
+          },
+          scope,
+        )
+      ) {
+        continue;
+      }
+      authorized.add(record.id);
+    }
+
+    const authorizedIds = ids.filter((id) => authorized.has(id));
+    if (authorizedIds.length === 0) {
+      return { records: [], usedBytes: 0, budgetExceeded: false };
+    }
+
+    // Phase B: serial chunks of authorized IDs only, checking the budget before
+    // every record is admitted. No prefetch of the next chunk.
+    const records: FormRecordDto[] = [];
+    let usedBytes = 0;
+    let budgetExceeded = false;
+    for (let offset = 0; offset < authorizedIds.length; offset += FORMS_EXPORT_READ_CHUNK_SIZE) {
+      const chunkIds = authorizedIds.slice(offset, offset + FORMS_EXPORT_READ_CHUNK_SIZE);
+      const chunkRecords = await this.repository.findRecordsWithValuesByIds(
+        actor.enterpriseId,
+        chunkIds,
+      );
+      const chunkById = new Map(chunkRecords.map((record) => [record.id, record]));
+      for (const id of chunkIds) {
+        const record = chunkById.get(id);
+        if (!record) continue;
+        const recordBytes = Buffer.byteLength(JSON.stringify(record.values ?? []), 'utf8');
+        if (usedBytes + recordBytes > maxPayloadBytes) {
+          budgetExceeded = true;
+          return { records, usedBytes, budgetExceeded };
+        }
+        records.push(record);
+        usedBytes += recordBytes;
+      }
+      const hasMoreChunks = offset + FORMS_EXPORT_READ_CHUNK_SIZE < authorizedIds.length;
+      if (hasMoreChunks && usedBytes >= maxPayloadBytes) {
+        budgetExceeded = true;
+        break;
+      }
+    }
+    return { records, usedBytes, budgetExceeded };
   }
 
   private async saveRecord(
@@ -720,6 +838,13 @@ function requirePermission(actor: FormActorContext, permission: string): void {
   if (!actor.permissionCodes.includes(permission)) {
     throw new NotFoundException('表单资源不存在');
   }
+}
+
+function normalizeMaxPayloadBytes(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.min(Math.floor(value), Number.MAX_SAFE_INTEGER);
 }
 
 function classifyUpsertFailureReason(error: unknown): string {

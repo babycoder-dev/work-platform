@@ -1,15 +1,23 @@
-import type { HttpClient } from '@work/http-client';
-import type {
-  CreatePresenceStatusRecordInput,
-  CreatePresenceStatusTypeInput,
-  PresenceBoardEntryDto,
-  PresenceStatusRecordDto,
-  PresenceStatusTypeDto,
-  UpdatePresenceStatusTypeInput,
+import type { HttpClient, HttpDownloadResult } from '@work/http-client';
+import {
+  PRESENCE_EXPORT_XLSX_MIME,
+  type CreatePresenceStatusRecordInput,
+  type CreatePresenceStatusTypeInput,
+  type PresenceBoardEntryDto,
+  type PresenceExportColumn,
+  type PresenceStatusRecordDto,
+  type PresenceStatusTypeDto,
+  type UpdatePresenceStatusTypeInput,
 } from '@work/presence-contract';
+
+export interface PresenceBoardExportRequest {
+  columns: PresenceExportColumn[];
+  includeFormFields: boolean;
+}
 
 export interface PresenceApiClient {
   getBoard(): Promise<PresenceBoardEntryDto[]>;
+  exportBoard(input: PresenceBoardExportRequest): Promise<HttpDownloadResult>;
   listMyRecords(): Promise<PresenceStatusRecordDto[]>;
   createRecord(input: CreatePresenceStatusRecordInput): Promise<PresenceStatusRecordDto>;
   cancelRecord(id: string): Promise<PresenceStatusRecordDto>;
@@ -27,6 +35,19 @@ export function createPresenceApiClient(http: HttpClient): PresenceApiClient {
     async getBoard() {
       const response = await http.get<{ items: PresenceBoardEntryDto[] }>('board');
       return response.items;
+    },
+    async exportBoard(input) {
+      const result = await http.download('board/export', {
+        query: {
+          columns: input.columns.join(','),
+          includeFormFields: input.includeFormFields ? 'true' : 'false',
+        },
+        headers: { Accept: PRESENCE_EXPORT_XLSX_MIME },
+      });
+      if (result.contentType !== PRESENCE_EXPORT_XLSX_MIME) {
+        throw new Error('导出响应不是有效的 Excel 文件');
+      }
+      return result;
     },
     async listMyRecords() {
       const response = await http.get<{ items: PresenceStatusRecordDto[] }>('status-records/mine');

@@ -106,6 +106,10 @@ export interface FormsRepository {
   saveRecordWithValues(input: SaveRecordInput, uow: UnitOfWork): Promise<FormRecordDto>;
   findRecordById(enterpriseId: string, id: string): Promise<FormRecordDto | undefined>;
   findRecordWithValues(enterpriseId: string, id: string): Promise<FormRecordDto | undefined>;
+  /** Metadata only: never loads record values. Used to authorize a batch before reading values. */
+  findRecordsByIds(enterpriseId: string, ids: string[]): Promise<FormRecordDto[]>;
+  /** Loads records with values in one batch; callers must pass an already-authorized chunk. */
+  findRecordsWithValuesByIds(enterpriseId: string, ids: string[]): Promise<FormRecordDto[]>;
   findRecordBySubject(
     enterpriseId: string,
     slotKey: FormSlotKey,

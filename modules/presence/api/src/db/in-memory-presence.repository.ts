@@ -30,6 +30,21 @@ export class InMemoryPresenceRepository implements PresenceRepository {
   async listActiveRecords(
     query: PresenceRepositoryListActiveRecordsQuery,
   ): Promise<PresenceStatusRecordDto[]> {
+    return this.filterActiveRecords(query).sort(byStartDescCreatedDesc);
+  }
+
+  async sumActiveRecordTextBytes(
+    query: PresenceRepositoryListActiveRecordsQuery,
+  ): Promise<number> {
+    return this.filterActiveRecords(query).reduce(
+      (total, record) => total + measureRecordTextBytes(record),
+      0,
+    );
+  }
+
+  private filterActiveRecords(
+    query: PresenceRepositoryListActiveRecordsQuery,
+  ): PresenceStatusRecordDto[] {
     const atTime = Date.parse(query.at);
     return this.records
       .filter((record) => record.enterpriseId === query.enterpriseId)
@@ -41,8 +56,7 @@ export class InMemoryPresenceRepository implements PresenceRepository {
         (record) =>
           query.departmentIds === undefined || query.departmentIds.includes(record.departmentId),
       )
-      .filter((record) => query.status === undefined || record.status === query.status)
-      .sort(byStartDescCreatedDesc);
+      .filter((record) => query.status === undefined || record.status === query.status);
   }
 
   async listUserRecords(enterpriseId: string, userId: string): Promise<PresenceStatusRecordDto[]> {
@@ -270,6 +284,35 @@ export class InMemoryPresenceRepository implements PresenceRepository {
     this.statusTypes[index] = updated;
     return { ...updated };
   }
+}
+
+const PRESENCE_RECORD_TEXT_FIELDS = [
+  'id',
+  'enterpriseId',
+  'userId',
+  'employeeNo',
+  'userName',
+  'departmentId',
+  'departmentName',
+  'status',
+  'startAt',
+  'endAt',
+  'remark',
+  'createdBy',
+  'createdAt',
+  'cancelledAt',
+  'formRecordId',
+] as const;
+
+function measureRecordTextBytes(record: PresenceStatusRecordDto): number {
+  let total = 0;
+  for (const field of PRESENCE_RECORD_TEXT_FIELDS) {
+    const value = record[field];
+    if (typeof value === 'string') {
+      total += Buffer.byteLength(value, 'utf8');
+    }
+  }
+  return total;
 }
 
 function byStartDescCreatedDesc(a: PresenceStatusRecordDto, b: PresenceStatusRecordDto): number {

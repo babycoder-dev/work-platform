@@ -1,7 +1,13 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import type { EventBus } from '@work/event-bus';
 import type { FileStoragePort } from '@work/files-contract';
-import { FORM_FIELD_LIMITS, formsPermissions, type FormActorContext } from '@work/forms-contract';
+import {
+  FORM_FIELD_LIMITS,
+  formsPermissions,
+  type FormActorContext,
+  type FormFieldType,
+  type FormRecordDto,
+} from '@work/forms-contract';
 import type {
   CurrentUserDto,
   PlatformAuditPort,
@@ -852,6 +858,484 @@ describe('FormsService', () => {
         ],
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  describe('getViewableRecordsByIds', () => {
+    interface SeedValue {
+      fieldKey: string;
+      value: unknown;
+      label?: string;
+      fieldType?: FormFieldType;
+      sortOrder?: number;
+      displaySnapshot?: unknown;
+    }
+
+    async function seedRecord(input: {
+      id?: string;
+      slotKey: string;
+      subjectId: string;
+      values?: SeedValue[];
+      enterpriseId?: string;
+      subjectType?: string;
+    }): Promise<string> {
+      const enterpriseId = input.enterpriseId ?? 'ent-default';
+      const slotKey = input.slotKey as never;
+      let definition = await formsRepository.findDefinitionBySlotKey(enterpriseId, slotKey);
+      if (!definition) {
+        definition = await formsRepository.createDefinition({
+          enterpriseId,
+          slotKey,
+          ownerModule: 'presence',
+          createdBy: 'user-1',
+        });
+      }
+      const record = await formsRepository.createRecord({
+        id: input.id,
+        enterpriseId,
+        definitionId: definition.id,
+        slotKey,
+        definitionRevision: definition.revision,
+        subjectType: input.subjectType ?? 'employee',
+        subjectId: input.subjectId,
+        submittedBy: 'user-1',
+      });
+      for (const [index, value] of (input.values ?? []).entries()) {
+        await formsRepository.createRecordValue({
+          enterpriseId,
+          recordId: record.id,
+          fieldKey: value.fieldKey,
+          fieldLabelSnapshot: value.label ?? value.fieldKey,
+          fieldTypeSnapshot: value.fieldType ?? 'text',
+          value: value.value,
+          displaySnapshot: value.displaySnapshot,
+          sortOrderSnapshot: value.sortOrder ?? index + 1,
+        });
+      }
+      return record.id;
+    }
+
+    function useEmployees(entries: Array<{ id: string; departmentId: string }>): void {
+      vi.mocked(employeeLookup.listEmployeesByIds).mockImplementation(async (_enterpriseId, ids) =>
+        ids
+          .filter((id) => entries.some((entry) => entry.id === id))
+          .map((id) => {
+            const entry = entries.find((candidate) => candidate.id === id)!;
+            return {
+              id,
+              employeeNo: `E-${id}`,
+              name: `Name ${id}`,
+              departmentId: entry.departmentId,
+              departmentName: entry.departmentId,
+            };
+          }),
+      );
+    }
+
+    function valuesBytes(record: FormRecordDto): number {
+      return Buffer.byteLength(JSON.stringify(record.values ?? []), 'utf8');
+    }
+
+    it('returns 404 when the actor lacks forms:record:view, before reading any metadata', async () => {
+      const id = await seedRecord({
+        slotKey: 'presence.status.leave',
+        subjectId: 'employee-1',
+        values: [{ fieldKey: 'note', value: 'secret' }],
+      });
+      const metadataSpy = vi.spyOn(formsRepository, 'findRecordsByIds');
+
+      await expect(
+        service.getViewableRecordsByIds(
+          actor([formsPermissions.recordSubmit]),
+          currentUser(),
+          [id],
+          { maxPayloadBytes: 10_000 },
+        ),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(metadataSpy).not.toHaveBeenCalled();
+      expect(audit.record).not.toHaveBeenCalled();
+      expect(events.publish).not.toHaveBeenCalled();
+    });
+
+    it('returns empty for empty or non-UUID record id lists without touching the repository', async () => {
+      const metadataSpy = vi.spyOn(formsRepository, 'findRecordsByIds');
+
+      await expect(
+        service.getViewableRecordsByIds(actor(), currentUser(), [], { maxPayloadBytes: 100 }),
+      ).resolves.toEqual({ records: [], usedBytes: 0, budgetExceeded: false });
+      await expect(
+        service.getViewableRecordsByIds(actor(), currentUser(), ['not-a-uuid', '123'], {
+          maxPayloadBytes: 100,
+        }),
+      ).resolves.toEqual({ records: [], usedBytes: 0, budgetExceeded: false });
+      expect(metadataSpy).not.toHaveBeenCalled();
+    });
+
+    it('normalizes uppercase UUID record ids before dedupe and lookup', async () => {
+      const recordId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+      await expect(
+        seedRecord({
+          id: recordId,
+          slotKey: 'presence.status.leave',
+          subjectId: 'employee-1',
+          values: [{ fieldKey: 'note', value: 'uppercase-id' }],
+        }),
+      ).resolves.toBe(recordId);
+      useEmployees([{ id: 'employee-1', departmentId: 'dept-1' }]);
+      vi.mocked(scopeService.matchesScope).mockReturnValue(true);
+      const metadataSpy = vi.spyOn(formsRepository, 'findRecordsByIds');
+      const chunkSpy = vi.spyOn(formsRepository, 'findRecordsWithValuesByIds');
+
+      const result = await service.getViewableRecordsByIds(
+        actor(),
+        currentUser(),
+        [recordId.toUpperCase(), recordId],
+        { maxPayloadBytes: 10_000 },
+      );
+
+      expect(result.records.map((record) => record.id)).toEqual([recordId]);
+      expect(result.records[0].values).toEqual([
+        expect.objectContaining({ fieldKey: 'note', value: 'uppercase-id' }),
+      ]);
+      expect(result.budgetExceeded).toBe(false);
+      expect(metadataSpy).toHaveBeenCalledTimes(1);
+      expect(metadataSpy).toHaveBeenCalledWith('ent-default', [recordId]);
+      expect(chunkSpy).toHaveBeenCalledTimes(1);
+      expect(chunkSpy).toHaveBeenCalledWith('ent-default', [recordId]);
+    });
+
+    it('filters missing, cross-enterprise, unknown-slot, subject-type, and out-of-scope records per data type', async () => {
+      const profileForEmployeeTwo = await seedRecord({
+        slotKey: 'profile.employee',
+        subjectId: 'employee-2',
+        values: [{ fieldKey: 'nickname', value: 'P2' }],
+      });
+      const presenceForEmployeeTwo = await seedRecord({
+        slotKey: 'presence.status.leave',
+        subjectId: 'employee-2',
+        values: [{ fieldKey: 'note', value: 'X2' }],
+      });
+      const presenceForEmployeeOne = await seedRecord({
+        slotKey: 'presence.status.leave',
+        subjectId: 'employee-1',
+        values: [{ fieldKey: 'note', value: 'X1' }],
+      });
+      const unknownSlot = await seedRecord({
+        slotKey: 'unknown.slot',
+        subjectId: 'employee-1',
+        values: [{ fieldKey: 'note', value: 'unknown' }],
+      });
+      const typeMismatch = await seedRecord({
+        slotKey: 'presence.status.leave',
+        subjectId: 'employee-9',
+        subjectType: 'department',
+        values: [{ fieldKey: 'note', value: 'mismatch' }],
+      });
+      const otherEnterprise = await seedRecord({
+        slotKey: 'presence.status.leave',
+        subjectId: 'employee-1',
+        enterpriseId: 'ent-other',
+        values: [{ fieldKey: 'note', value: 'other-enterprise' }],
+      });
+      const missing = '00000000-0000-4000-8000-000000000000';
+      useEmployees([
+        { id: 'employee-1', departmentId: 'dept-1' },
+        { id: 'employee-2', departmentId: 'dept-2' },
+      ]);
+      vi.mocked(scopeService.resolveScope).mockImplementation(async (user, dataType) => ({
+        kind: dataType === 'profile' ? 'company' : 'self',
+        userId: user.id,
+        enterpriseId: user.enterpriseId,
+        departmentIds: [],
+        degradedFromCustom: false,
+      }));
+      vi.mocked(scopeService.matchesScope).mockImplementation(
+        (subject, scope) => scope.kind === 'company' || subject.id === 'employee-1',
+      );
+      const inputIds = [
+        profileForEmployeeTwo,
+        presenceForEmployeeTwo,
+        presenceForEmployeeOne,
+        unknownSlot,
+        typeMismatch,
+        otherEnterprise,
+        'not-a-uuid',
+        missing,
+      ];
+
+      const result = await service.getViewableRecordsByIds(actor(), currentUser(), inputIds, {
+        maxPayloadBytes: 10_000,
+      });
+
+      expect(result.records.map((record) => record.id)).toEqual([
+        profileForEmployeeTwo,
+        presenceForEmployeeOne,
+      ]);
+      expect(result.usedBytes).toBe(result.records.reduce((sum, record) => sum + valuesBytes(record), 0));
+      expect(result.budgetExceeded).toBe(false);
+      expect(result.records.find((record) => record.id === presenceForEmployeeOne)?.values).toEqual([
+        expect.objectContaining({ fieldKey: 'note', value: 'X1' }),
+      ]);
+
+      const resolvedDataTypes = vi
+        .mocked(scopeService.resolveScope)
+        .mock.calls.map(([, dataType]) => dataType);
+      expect(resolvedDataTypes.sort()).toEqual(['presence', 'profile']);
+      expect(scopeService.resolveScope).toHaveBeenCalledTimes(2);
+      expect(employeeLookup.listEmployeesByIds).toHaveBeenCalledTimes(1);
+      expect(employeeLookup.listEmployeesByIds).toHaveBeenCalledWith('ent-default', [
+        'employee-2',
+        'employee-1',
+      ]);
+      expect(scopeService.matchesScope).toHaveBeenCalledWith(
+        { id: 'employee-2', enterpriseId: 'ent-default', departmentId: 'dept-2' },
+        expect.objectContaining({ kind: 'company' }),
+      );
+      expect(scopeService.matchesScope).toHaveBeenCalledWith(
+        { id: 'employee-2', enterpriseId: 'ent-default', departmentId: 'dept-2' },
+        expect.objectContaining({ kind: 'self' }),
+      );
+      expect(audit.record).not.toHaveBeenCalled();
+      expect(events.publish).not.toHaveBeenCalled();
+    });
+
+    it('uses the realtime department from employeeLookup rather than any record snapshot', async () => {
+      const recordId = await seedRecord({
+        slotKey: 'presence.status.leave',
+        subjectId: 'employee-2',
+        values: [{ fieldKey: 'note', value: 'X2' }],
+      });
+      vi.mocked(scopeService.resolveScope).mockResolvedValue({
+        kind: 'department',
+        userId: 'user-1',
+        enterpriseId: 'ent-default',
+        departmentId: 'dept-1',
+        departmentIds: ['dept-1'],
+        degradedFromCustom: false,
+      });
+      vi.mocked(scopeService.matchesScope).mockImplementation(
+        (subject, scope) =>
+          scope.kind === 'department' && (scope.departmentIds ?? []).includes(subject.departmentId ?? ''),
+      );
+
+      useEmployees([{ id: 'employee-2', departmentId: 'dept-1' }]);
+      const allowed = await service.getViewableRecordsByIds(actor(), currentUser(), [recordId], {
+        maxPayloadBytes: 10_000,
+      });
+      expect(allowed.records.map((record) => record.id)).toEqual([recordId]);
+      expect(scopeService.matchesScope).toHaveBeenCalledWith(
+        { id: 'employee-2', enterpriseId: 'ent-default', departmentId: 'dept-1' },
+        expect.objectContaining({ kind: 'department' }),
+      );
+
+      useEmployees([{ id: 'employee-2', departmentId: 'dept-2' }]);
+      const denied = await service.getViewableRecordsByIds(actor(), currentUser(), [recordId], {
+        maxPayloadBytes: 10_000,
+      });
+      expect(denied).toEqual({ records: [], usedBytes: 0, budgetExceeded: false });
+    });
+
+    it('authorizes on metadata first, then reads values serially in <=16 authorized chunks', async () => {
+      const authorizedIds: string[] = [];
+      for (let index = 0; index < 20; index += 1) {
+        authorizedIds.push(
+          await seedRecord({
+            slotKey: 'presence.status.leave',
+            subjectId: 'employee-1',
+            values: [{ fieldKey: `field_${index}`, value: `value-${index}` }],
+          }),
+        );
+      }
+      const unauthorizedIds: string[] = [];
+      for (let index = 0; index < 3; index += 1) {
+        unauthorizedIds.push(
+          await seedRecord({
+            slotKey: 'presence.status.leave',
+            subjectId: 'employee-2',
+            values: [{ fieldKey: `secret_${index}`, value: `secret-${index}` }],
+          }),
+        );
+      }
+      useEmployees([
+        { id: 'employee-1', departmentId: 'dept-1' },
+        { id: 'employee-2', departmentId: 'dept-2' },
+      ]);
+      vi.mocked(scopeService.resolveScope).mockResolvedValue({
+        kind: 'self',
+        userId: 'user-1',
+        enterpriseId: 'ent-default',
+        departmentIds: [],
+        degradedFromCustom: false,
+      });
+      vi.mocked(scopeService.matchesScope).mockImplementation(
+        (subject) => subject.id === 'employee-1',
+      );
+
+      const metadataSpy = vi.spyOn(formsRepository, 'findRecordsByIds');
+      const singleValueSpy = vi.spyOn(formsRepository, 'findRecordWithValues');
+      const listValuesSpy = vi.spyOn(formsRepository, 'listValuesByRecordId');
+      const originalBatch = formsRepository.findRecordsWithValuesByIds.bind(formsRepository);
+      const chunkCalls: string[][] = [];
+      let inFlight = 0;
+      let maxInFlight = 0;
+      vi.spyOn(formsRepository, 'findRecordsWithValuesByIds').mockImplementation(
+        async (enterpriseId, ids) => {
+          chunkCalls.push([...ids]);
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          try {
+            return await originalBatch(enterpriseId, ids);
+          } finally {
+            inFlight -= 1;
+          }
+        },
+      );
+
+      const inputIds = [
+        authorizedIds[0],
+        unauthorizedIds[0],
+        ...authorizedIds.slice(1, 10),
+        unauthorizedIds[1],
+        ...authorizedIds.slice(10),
+        unauthorizedIds[2],
+      ];
+      const result = await service.getViewableRecordsByIds(actor(), currentUser(), inputIds, {
+        maxPayloadBytes: 10_000_000,
+      });
+
+      expect(result.records.map((record) => record.id)).toEqual(authorizedIds);
+      expect(result.budgetExceeded).toBe(false);
+      expect(result.usedBytes).toBe(
+        authorizedIds.reduce((sum, id) => sum + valuesBytes(result.records.find((record) => record.id === id)!), 0),
+      );
+      expect(metadataSpy).toHaveBeenCalledTimes(1);
+      expect(metadataSpy).toHaveBeenCalledWith('ent-default', expect.arrayContaining(authorizedIds));
+      expect(metadataSpy.mock.calls[0][1]).toHaveLength(23);
+      expect(chunkCalls).toEqual([authorizedIds.slice(0, 16), authorizedIds.slice(16)]);
+      expect(chunkCalls.flat().every((id) => authorizedIds.includes(id))).toBe(true);
+      expect(maxInFlight).toBe(1);
+      expect(singleValueSpy).not.toHaveBeenCalled();
+      expect(listValuesSpy).not.toHaveBeenCalled();
+      expect(employeeLookup.listEmployeesByIds).toHaveBeenCalledTimes(1);
+      expect(scopeService.resolveScope).toHaveBeenCalledTimes(1);
+    });
+
+    it('charges the exact stored values JSON size and allows exactly the payload budget', async () => {
+      const recordId = await seedRecord({
+        slotKey: 'presence.status.leave',
+        subjectId: 'employee-1',
+        values: [
+          {
+            fieldKey: 'note',
+            label: '说明',
+            fieldType: 'textarea',
+            value: '字'.repeat(20_000),
+          },
+        ],
+      });
+      useEmployees([{ id: 'employee-1', departmentId: 'dept-1' }]);
+      vi.mocked(scopeService.matchesScope).mockReturnValue(true);
+      const stored = await formsRepository.findRecordWithValues('ent-default', recordId);
+      const size = valuesBytes(stored!);
+      expect(size).toBeGreaterThan(60_000);
+
+      await expect(
+        service.getViewableRecordsByIds(actor(), currentUser(), [recordId], {
+          maxPayloadBytes: size,
+        }),
+      ).resolves.toEqual({
+        records: [expect.objectContaining({ id: recordId })],
+        usedBytes: size,
+        budgetExceeded: false,
+      });
+
+      await expect(
+        service.getViewableRecordsByIds(actor(), currentUser(), [recordId], {
+          maxPayloadBytes: size - 1,
+        }),
+      ).resolves.toEqual({ records: [], usedBytes: 0, budgetExceeded: true });
+
+      await expect(
+        service.getViewableRecordsByIds(actor(), currentUser(), [recordId], {
+          maxPayloadBytes: 0,
+        }),
+      ).resolves.toEqual({ records: [], usedBytes: 0, budgetExceeded: true });
+    });
+
+    it('stops after a full chunk when budget is exhausted and mid-chunk when a record would cross it', async () => {
+      const ids: string[] = [];
+      for (let index = 0; index < 17; index += 1) {
+        ids.push(
+          await seedRecord({
+            slotKey: 'presence.status.leave',
+            subjectId: 'employee-1',
+            values: [{ fieldKey: `field_${index}`, value: `value-${index}` }],
+          }),
+        );
+      }
+      useEmployees([{ id: 'employee-1', departmentId: 'dept-1' }]);
+      vi.mocked(scopeService.matchesScope).mockReturnValue(true);
+      const sizes: number[] = [];
+      for (const id of ids) {
+        sizes.push(valuesBytes((await formsRepository.findRecordWithValues('ent-default', id))!));
+      }
+      const firstChunkBytes = sizes.slice(0, 16).reduce((sum, size) => sum + size, 0);
+      const totalBytes = sizes.reduce((sum, size) => sum + size, 0);
+      const originalBatch = formsRepository.findRecordsWithValuesByIds.bind(formsRepository);
+      const chunkCalls: string[][] = [];
+      vi.spyOn(formsRepository, 'findRecordsWithValuesByIds').mockImplementation(
+        async (enterpriseId, chunkIds) => {
+          chunkCalls.push([...chunkIds]);
+          return originalBatch(enterpriseId, chunkIds);
+        },
+      );
+
+      const fullChunk = await service.getViewableRecordsByIds(actor(), currentUser(), ids, {
+        maxPayloadBytes: firstChunkBytes,
+      });
+      expect(fullChunk.records.map((record) => record.id)).toEqual(ids.slice(0, 16));
+      expect(fullChunk.usedBytes).toBe(firstChunkBytes);
+      expect(fullChunk.budgetExceeded).toBe(true);
+      expect(chunkCalls).toHaveLength(1);
+
+      chunkCalls.length = 0;
+      const crossingBudget = firstChunkBytes - sizes[15] + 1;
+      const midChunk = await service.getViewableRecordsByIds(actor(), currentUser(), ids, {
+        maxPayloadBytes: crossingBudget,
+      });
+      expect(midChunk.records.map((record) => record.id)).toEqual(ids.slice(0, 15));
+      expect(midChunk.usedBytes).toBe(sizes.slice(0, 15).reduce((sum, size) => sum + size, 0));
+      expect(midChunk.budgetExceeded).toBe(true);
+      expect(chunkCalls).toHaveLength(1);
+
+      chunkCalls.length = 0;
+      const exact = await service.getViewableRecordsByIds(actor(), currentUser(), ids, {
+        maxPayloadBytes: totalBytes,
+      });
+      expect(exact.records.map((record) => record.id)).toEqual(ids);
+      expect(exact.usedBytes).toBe(totalBytes);
+      expect(exact.budgetExceeded).toBe(false);
+      expect(chunkCalls.map((chunk) => chunk.length)).toEqual([16, 1]);
+    });
+
+    it('returns a record with empty values and charges the empty values JSON bytes', async () => {
+      const recordId = await seedRecord({
+        slotKey: 'presence.status.leave',
+        subjectId: 'employee-1',
+      });
+      useEmployees([{ id: 'employee-1', departmentId: 'dept-1' }]);
+      vi.mocked(scopeService.matchesScope).mockReturnValue(true);
+
+      await expect(
+        service.getViewableRecordsByIds(actor(), currentUser(), [recordId], {
+          maxPayloadBytes: 2,
+        }),
+      ).resolves.toEqual({
+        records: [expect.objectContaining({ id: recordId, values: [] })],
+        usedBytes: 2,
+        budgetExceeded: false,
+      });
+    });
   });
 });
 

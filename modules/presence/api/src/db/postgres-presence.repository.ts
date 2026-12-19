@@ -76,40 +76,49 @@ export class PostgresPresenceRepository implements PresenceRepository {
   async listActiveRecords(
     query: PresenceRepositoryListActiveRecordsQuery,
   ): Promise<PresenceStatusRecordDto[]> {
-    const params: unknown[] = [query.enterpriseId, query.at];
-    const conditions: string[] = [
-      'enterprise_id = $1',
-      'cancelled_at IS NULL',
-      'start_at <= $2',
-      '(end_at IS NULL OR end_at > $2)',
-    ];
-
-    if (query.userIds !== undefined) {
-      params.push(query.userIds);
-      conditions.push(`user_id = ANY($${params.length}::uuid[])`);
-    }
-
-    if (query.departmentIds !== undefined) {
-      params.push(query.departmentIds);
-      conditions.push(`department_id = ANY($${params.length}::uuid[])`);
-    }
-
-    if (query.status !== undefined) {
-      params.push(query.status);
-      conditions.push(`status = $${params.length}`);
-    }
-
+    const { params, where } = buildActiveRecordsFilter(query);
     const result = await this.pool.query<StatusRecordRow>(
       `
         SELECT ${STATUS_RECORD_COLUMNS}
         FROM presence.status_records
-        WHERE ${conditions.join(' AND ')}
+        WHERE ${where}
         ORDER BY start_at DESC, created_at DESC
       `,
       params,
     );
 
     return result.rows.map(mapStatusRecord);
+  }
+
+  async sumActiveRecordTextBytes(
+    query: PresenceRepositoryListActiveRecordsQuery,
+  ): Promise<number> {
+    const { params, where } = buildActiveRecordsFilter(query);
+    const result = await this.pool.query<{ total_bytes: string }>(
+      `
+        SELECT COALESCE(SUM(
+          octet_length(id::text)
+          + octet_length(enterprise_id::text)
+          + octet_length(user_id::text)
+          + octet_length(employee_no)
+          + octet_length(user_name)
+          + octet_length(department_id::text)
+          + octet_length(department_name)
+          + octet_length(status)
+          + octet_length(to_char(start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+          + CASE WHEN end_at IS NULL THEN 0 ELSE octet_length(to_char(end_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) END
+          + COALESCE(octet_length(remark), 0)
+          + octet_length(created_by::text)
+          + octet_length(to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+          + CASE WHEN cancelled_at IS NULL THEN 0 ELSE octet_length(to_char(cancelled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) END
+          + CASE WHEN form_record_id IS NULL THEN 0 ELSE octet_length(form_record_id::text) END
+        ), 0)::text AS total_bytes
+        FROM presence.status_records
+        WHERE ${where}
+      `,
+      params,
+    );
+    return Number(result.rows[0]?.total_bytes ?? 0);
   }
 
   async listUserRecords(enterpriseId: string, userId: string): Promise<PresenceStatusRecordDto[]> {
@@ -365,6 +374,36 @@ export class PostgresPresenceRepository implements PresenceRepository {
     );
     return result.rows[0] ? mapStatusType(result.rows[0]) : undefined;
   }
+}
+
+function buildActiveRecordsFilter(query: PresenceRepositoryListActiveRecordsQuery): {
+  params: unknown[];
+  where: string;
+} {
+  const params: unknown[] = [query.enterpriseId, query.at];
+  const conditions: string[] = [
+    'enterprise_id = $1',
+    'cancelled_at IS NULL',
+    'start_at <= $2',
+    '(end_at IS NULL OR end_at > $2)',
+  ];
+
+  if (query.userIds !== undefined) {
+    params.push(query.userIds);
+    conditions.push(`user_id = ANY($${params.length}::uuid[])`);
+  }
+
+  if (query.departmentIds !== undefined) {
+    params.push(query.departmentIds);
+    conditions.push(`department_id = ANY($${params.length}::uuid[])`);
+  }
+
+  if (query.status !== undefined) {
+    params.push(query.status);
+    conditions.push(`status = $${params.length}`);
+  }
+
+  return { params, where: conditions.join(' AND ') };
 }
 
 function mapStatusRecord(row: StatusRecordRow): PresenceStatusRecordDto {

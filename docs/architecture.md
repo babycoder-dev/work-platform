@@ -287,6 +287,18 @@ M9-3b 的 presence web 由 Shell 挂载三页：名册语义的在位看板、�
 forms 定义镜像）和受 `presence:status-type:manage` 保护的状态字典管理。页面只消费 presence 公开 API
 与 runtime 当前用户快照，不导入 forms 或 platform web 的内部实现。
 
+M9-4 的 Excel 导出由 presence api 后端同步生成：`GET /api/presence/board/export` 复用与
+`GET /api/presence/board` 相同的名册 / scope / 活跃记录读路径，按固定列序输出所选基础列（缺值留空），
+`includeFormFields=true` 时从授权 forms 记录快照动态追加 `状态label · 字段label` 列。forms 值只经
+`PresenceFormsLinkPort → gateway 宿主适配器 → FormsService.getViewableRecordsByIds` 逐记录授权批量读
+（`forms:record:view` + slot `dataType` 数据范围 + 实时部门；先元数据授权、后 ≤16 条 chunk 串行读
+values，超 64 MiB 聚合文本预算即停），presence 不 import forms、不读 forms schema；缺权限 / 越权留空
+且不生成动态列。写 workbook 的库调用只隔离在 `presence-board-export.workbook.ts`
+（`write-excel-file@4.1.20`，2026-12-19 依赖复审后精确锁版），web 通过 `@work/http-client.download()`
+携带鉴权下载并落盘。导出上限为 10,000 行 / 100 动态列 / 500,000 数据区单元格 / 64 MiB 聚合文本预算，
+超限分别 413；成功导出留一条 `presence.board.export` 审计（actor / 范围 / 列集 / 行数，不含单元格值）。
+本切片无新表、无新迁移、无新权限点。
+
 notification 的接收人解析只通过 `@work/platform-contract` 暴露的进程内只读 `PLATFORM_ORG_PORT`
 获取平台数据：`resolveDepartmentManager(enterpriseId,userId)` 与
 `listUserIdsByRole(enterpriseId,roleCode)` 均由 platform-api 实现，只返回 user id，不开放 HTTP 端点，
