@@ -125,6 +125,64 @@
   padding: var(--sp-3);
 }
 
+.presence-board__actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.presence-board__export-options {
+  display: grid;
+  gap: var(--sp-4);
+}
+
+.presence-board__export-group {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.presence-board__export-group-title {
+  color: var(--ink-2);
+  font-size: var(--font-size-14);
+  font-weight: 600;
+  margin: 0;
+}
+
+.presence-board__export-columns {
+  display: grid;
+  gap: var(--sp-2);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.presence-board__export-hint {
+  color: var(--ink-4);
+  font-size: var(--font-size-13);
+  margin: 0;
+}
+
+.presence-board__export-warning {
+  background: var(--warning-bg);
+  border: var(--border-width) solid var(--warning);
+  border-radius: var(--r-md);
+  color: var(--warning);
+  font-size: var(--font-size-14);
+  margin: 0;
+  padding: var(--sp-3);
+}
+
+.presence-board__export-error {
+  background: var(--danger-bg);
+  border: var(--border-width) solid var(--danger);
+  border-radius: var(--r-md);
+  color: var(--danger);
+  font-size: var(--font-size-14);
+  margin: 0;
+  overflow-wrap: anywhere;
+  padding: var(--sp-3);
+  white-space: pre-wrap;
+}
+
 .presence-status-types__header {
   align-items: center;
 }
@@ -139,6 +197,14 @@
   .presence-board__header .work-button,
   .presence-status-types__header .work-button {
     align-self: flex-start;
+  }
+
+  .presence-board__actions {
+    align-self: flex-start;
+  }
+
+  .presence-board__export-columns {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .presence-register__profile-list {

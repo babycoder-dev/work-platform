@@ -1,8 +1,9 @@
-import type { HttpClient } from '@work/http-client';
-import type {
-  PresenceBoardEntryDto,
-  PresenceStatusRecordDto,
-  PresenceStatusTypeDto,
+import type { HttpClient, HttpDownloadResult } from '@work/http-client';
+import {
+  PRESENCE_EXPORT_XLSX_MIME,
+  type PresenceBoardEntryDto,
+  type PresenceStatusRecordDto,
+  type PresenceStatusTypeDto,
 } from '@work/presence-contract';
 import { describe, expect, it, vi } from 'vitest';
 import { createPresenceApiClient } from './presence-api-client';
@@ -70,6 +71,10 @@ describe('createPresenceApiClient', () => {
       delete: vi.fn(async (url: string) => {
         calls.push({ method: 'DELETE', url });
         return record;
+      }),
+      download: vi.fn(async (url: string) => {
+        calls.push({ method: 'DOWNLOAD', url });
+        return downloadResult();
       }),
     } as never;
   }
@@ -167,4 +172,86 @@ describe('createPresenceApiClient', () => {
 
     expect(http.calls).toEqual([{ method: 'DELETE', url: 'status-records/weird%20id%26id' }]);
   });
+
+  it('exports the board through http.download with ordered columns and an explicit boolean', async () => {
+    const http = makeHttp();
+    const result = downloadResult();
+    const download = vi.fn(async () => result);
+    (http as unknown as { download: typeof download }).download = download;
+
+    await expect(
+      createPresenceApiClient(http).exportBoard({
+        columns: ['userName', 'employeeNo', 'remark'],
+        includeFormFields: true,
+      }),
+    ).resolves.toBe(result);
+    await createPresenceApiClient(http).exportBoard({
+      columns: ['statusLabel'],
+      includeFormFields: false,
+    });
+
+    expect(download).toHaveBeenNthCalledWith(1, 'board/export', {
+      query: { columns: 'userName,employeeNo,remark', includeFormFields: 'true' },
+      headers: { Accept: PRESENCE_EXPORT_XLSX_MIME },
+    });
+    expect(download).toHaveBeenNthCalledWith(2, 'board/export', {
+      query: { columns: 'statusLabel', includeFormFields: 'false' },
+      headers: { Accept: PRESENCE_EXPORT_XLSX_MIME },
+    });
+  });
+
+  it('rejects a download whose content type is not the xlsx MIME', async () => {
+    const http = makeHttp();
+    (http as unknown as { download: ReturnType<typeof vi.fn> }).download = vi.fn(async () => ({
+      ...downloadResult(),
+      contentType: 'application/json',
+    }));
+
+    await expect(
+      createPresenceApiClient(http).exportBoard({
+        columns: ['userName'],
+        includeFormFields: false,
+      }),
+    ).rejects.toThrow('导出响应不是有效的 Excel 文件');
+  });
+
+  it('propagates the download ApiError message unchanged', async () => {
+    const http = makeHttp();
+    const serverError = Object.assign(new Error('导出范围超过 10000 行上限'), {
+      code: 'PRESENCE_EXPORT_ROW_LIMIT_EXCEEDED',
+      status: 413,
+      traceId: 'trace-413',
+    });
+    (http as unknown as { download: ReturnType<typeof vi.fn> }).download = vi.fn(async () => {
+      throw serverError;
+    });
+
+    await expect(
+      createPresenceApiClient(http).exportBoard({
+        columns: ['userName'],
+        includeFormFields: false,
+      }),
+    ).rejects.toBe(serverError);
+    await expect(
+      createPresenceApiClient(http).exportBoard({
+        columns: ['userName'],
+        includeFormFields: false,
+      }),
+    ).rejects.toMatchObject({
+      message: '导出范围超过 10000 行上限',
+      code: 'PRESENCE_EXPORT_ROW_LIMIT_EXCEEDED',
+      status: 413,
+      traceId: 'trace-413',
+    });
+  });
 });
+
+function downloadResult(): HttpDownloadResult {
+  return {
+    blob: new Blob(['fake-xlsx'], {
+      type: PRESENCE_EXPORT_XLSX_MIME,
+    }),
+    filename: 'presence-board-2026-12-19.xlsx',
+    contentType: PRESENCE_EXPORT_XLSX_MIME,
+  };
+}

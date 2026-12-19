@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Card, EmptyState, Icon, Table, Tag, type TableColumn } from '@work/ui';
-import type { PresenceBoardEntryDto } from '@work/presence-contract';
+import { Button, Card, EmptyState, Icon, Table, Tag, Toast, type TableColumn } from '@work/ui';
+import type { PresenceBoardEntryDto, PresenceBoardExportOptions } from '@work/presence-contract';
+import { PresenceBoardExportModal } from '../components/PresenceBoardExportModal';
 import { statusTagColor } from '../components/statusTagColor';
 import { getPresenceApi } from '../runtime';
 
@@ -13,6 +14,8 @@ type LoadState =
 
 export default function PresenceBoardPage() {
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
+  const [exportOpen, setExportOpen] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string>();
 
   const reload = useCallback(async () => {
     setState({ kind: 'loading' });
@@ -22,6 +25,21 @@ export default function PresenceBoardPage() {
     } catch (error) {
       setState({ kind: 'error', message: readError(error) });
     }
+  }, []);
+
+  const exportBoard = useCallback(async (options: PresenceBoardExportOptions) => {
+    const result = await getPresenceApi().exportBoard(options);
+    const url = URL.createObjectURL(result.blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = result.filename ?? 'presence-board.xlsx';
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    setExportOpen(false);
+    setToastMessage('导出文件已生成');
   }, []);
 
   useEffect(() => {
@@ -42,13 +60,18 @@ export default function PresenceBoardPage() {
           <h2>在位看板</h2>
           {state.kind === 'ready' ? <p>在岗 {onDutyCount} / 离岗 {awayCount}</p> : null}
         </div>
-        <Button
-          disabled={state.kind === 'loading'}
-          icon={<Icon name="refresh" />}
-          onClick={() => void reload()}
-        >
-          刷新
-        </Button>
+        <div className="presence-board__actions">
+          <Button icon={<Icon name="doc" />} onClick={() => setExportOpen(true)}>
+            导出 Excel
+          </Button>
+          <Button
+            disabled={state.kind === 'loading'}
+            icon={<Icon name="refresh" />}
+            onClick={() => void reload()}
+          >
+            刷新
+          </Button>
+        </div>
       </header>
 
       <Card flush>
@@ -62,6 +85,15 @@ export default function PresenceBoardPage() {
           />
         ) : null}
       </Card>
+
+      <PresenceBoardExportModal
+        onClose={() => setExportOpen(false)}
+        onExport={exportBoard}
+        open={exportOpen}
+      />
+      {toastMessage ? (
+        <Toast message={toastMessage} onClose={() => setToastMessage(undefined)} />
+      ) : null}
     </section>
   );
 }
