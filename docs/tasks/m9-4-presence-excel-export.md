@@ -28,8 +28,9 @@ xlsx，前端只负责选择列、发起下载、展示错误。导出必须天�
    gateway 宿主适配器 → forms 的**新增批量服务方法**。不 import forms、不读 forms schema、不自调 HTTP。
 4. 逐 subject（实际按每一条 forms 记录）过 `forms:record:view` + slot 的 `dataType` 数据范围门；
    缺权限/越权/记录缺失对应的单元格留空，不把 forms 记录门降级为 `presence:board:view`。
-5. 审计一条成功导出（actor、范围、列集、行数），限制单次最多 10,000 行，防御 Excel 公式注入和响应头
-   注入；web 在看板页加「导出 Excel」入口和列选择 Modal，通过 `@work/http-client` 下载并处理错误 envelope。
+5. 审计一条成功导出（actor、范围、列集、行数），限制单次最多 10,000 行、动态列 ≤100、数据区
+   ≤500,000 单元格与聚合文本 ≤64 MiB（读 forms 时就地停读），防御 Excel 公式注入和响应头注入；web 在
+   看板页加「导出 Excel」入口和列选择 Modal，通过 `@work/http-client` 下载并处理错误 envelope。
 
 ### 对 RFC 的实现决策（评审按此口径）
 
@@ -55,7 +56,8 @@ xlsx，前端只负责选择列、发起下载、展示错误。导出必须天�
   board 响应已授权给 viewer 的字段，随 `presence:board:view` 导出，不另加权限。
 - **D-4（forms 读取路径）**：扩展 presence 自己的 `PresenceFormsLinkPort`（`getStatusFormRecords`），
   由既有的 gateway 宿主适配器实现。适配器调用 forms 新增的**纯服务方法**
-  `FormsService.getViewableRecordsByIds(...)`（不新增 HTTP 路由），由 forms 自己逐条做
+  `FormsService.getViewableRecordsByIds(..., { maxPayloadBytes: remainingPayloadBytes })`（不新增 HTTP 路由），
+  由 forms 自己逐条做
   `forms:record:view` + 该记录 slot 的 `dataType` 数据范围（`presence.status.<key>` → `'presence'`）
   + 实时部门 `matchesScope`。presence 不在本地判断 forms 权限，不读 forms 表。
   `forms:presence-definition:view` 只授权定义模板的查看/配置，**不是记录值门**；读取记录值的门沿用
@@ -66,7 +68,9 @@ xlsx，前端只负责选择列、发起下载、展示错误。导出必须天�
 - **D-5（逐条门、非全局门）**：`forms:record:view` 缺失时不返回 403、不阻塞基础列导出，而是适配器把
   forms 服务「缺权限」的 404 视作空集；某条记录不存在、subject 不在 forms 范围、slot 未知或与看板行
   关联不一致时，该行的填报值留空。非 404 的 forms/数据库错误不吞，整次导出失败（JSON 500、不落成功审计、
-  不发送半截 xlsx）。导出不向浏览器返回越权字段值，也不向无 forms 权限者泄露动态列名。
+  不发送半截 xlsx）。forms 在累计 values 字节超预算时**不抛异常**，而是立刻停止读取并返回
+  `budgetExceeded:true`；presence 把它映射为 413 `PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED`，同样不生成
+  xlsx、不落成功审计、不发部分文件。导出不向浏览器返回越权字段值，也不向无 forms 权限者泄露动态列名。
 - **D-6（审计）**：每次成功生成响应记**一条** `presence.board.export` 审计，含标准 actor 字段、
   `enterpriseId`、规范化的 scope（kind / departmentIds / degradedFromCustom）、实际基础列与 forms 列
   （slotKey / fieldKey / label）、`rowCount`。**不记任何单元格值**、不记整份文件、不记 forms 记录内容。
@@ -76,8 +80,17 @@ xlsx，前端只负责选择列、发起下载、展示错误。导出必须天�
   读取并配对授权 forms 后、生成工作簿前，再验 **动态 forms 列 ≤ 100** 与 **数据区单元格 ≤ 500,000**
   （`rowCount × (所选基础列数 + 动态列数)`，空格也计，不含表头）；超限分别 413
   `PRESENCE_EXPORT_COLUMN_LIMIT_EXCEEDED`（details `{limit:100}`）与
-  `PRESENCE_EXPORT_CELL_LIMIT_EXCEEDED`（details `{limit:500000}`），不静默截断/丢列。无成员时正常导出
-  只有表头的文件，`rowCount=0`。其他错误语义见 §2.6。
+  `PRESENCE_EXPORT_CELL_LIMIT_EXCEEDED`（details `{limit:500000}`），不静默截断/丢列。
+  **聚合字节预算**：所有导出（含 `includeFormFields=false`）另受
+  `PRESENCE_EXPORT_MAX_PAYLOAD_BYTES = 64 * 1024 * 1024`（64 MiB）限制，按 UTF-8 字节计入基础行全部
+  字符串字段（含**即使未选备注列也已读入的完整 `remark`**）与已授权 forms values 的实际 JSON 字节；
+  **不是读完再算总大小**：基础侧在 `listActiveRecords` 之前用新增的
+  `repository.sumActiveRecordTextBytes(...)` 聚合预检、取到行后再按 `items` 实际字节校准；forms 侧把
+  剩余预算传入端口，forms **先元数据后授权、再按 ≤16 条 chunk 顺序取值**，每收入一条前累计检查，
+  超限立即停读后续 chunk。超过统一 413 `PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED`，details
+  `{limit, usedBytes, stage:'base'|'forms'}`，不截断、不抽样、不生成 xlsx、不写成功审计、不发部分文件。
+  选 64 MiB 的依据见 §2.4（`256 KiB/行 × 10,000 行` 理论上限约 2.44 GiB）。无成员时正常导出只有表头的
+  文件，`rowCount=0`。其他错误语义见 §2.6。
 - **D-8（公式注入与文本）**：所有人工可控文本（看板基础字段、form 值、form 字段标签、动态表头）都以
   **字符串单元格**写入，绝不使用 `type: 'Formula'`；对可能被电子表格软件当公式解释的文本做前导单引号
   转义（规则见 §2.4），数字字段只在值为有限数字时写数字单元格。不写宏、外部链接、超链接关系。
@@ -106,7 +119,7 @@ xlsx，前端只负责选择列、发起下载、展示错误。导出必须天�
   1. RFC 责任人/评审不接受上述等价替代，或当前候选版本的依赖复审未通过；
   2. Node 22 的 CI、类型检查、构建或生产 Docker 中该候选版本不可用/打包失败（注意
      `archiver-node@9.0.1` 自己要求 Node `>=20`）；
-  3. §4.4 的多列 10,000 行基准出现 OOM、超过评审使用的同步预算（建议触发线：10k 场景单次 >10s 或
+  3. §4.4 的多列/长文本 10,000 行基准出现 OOM、超过评审使用的同步预算（建议触发线：10k 场景单次 >10s 或
      RSS 增量 >256 MiB），或输出文件无法由 Excel/LibreOffice 正常打开；
   4. 锁定后的完整依赖链有未处置的安全告警、许可不合规、意外 install script、来源不一致，或
      `constructor`/`toString`/非法 XML 字符回归未过；没有把握在当前已复审版本修复时不得私自升级到
@@ -123,6 +136,7 @@ xlsx，前端只负责选择列、发起下载、展示错误。导出必须天�
 ### 本切片不做（越界即打回）
 
 - 异步导出、任务队列、进度条、轮询、任务历史、断点续传、导出结果持久化。
+- 超预算时截断、抽样、跳过超限记录后继续导出，或自动切成异步/分片下载；一律 413 拒绝，不产出部分文件。
 - 导出模板、品牌样式/字体/配色/多 sheet/图表/冻结窗格等「导出体验细化」；只做基础可读表格
   （表头加粗、固定列宽、必要换行），不把它们包装成模板系统。
 - 新增权限点、角色、seed、data_type、scope 模型或 platform 读端口；改看板筛选/分组/排序。
@@ -249,6 +263,7 @@ export const PRESENCE_EXPORT_COLUMN_LABELS: Record<PresenceExportColumn, string>
 export const PRESENCE_EXPORT_MAX_ROWS = 10_000;
 export const PRESENCE_EXPORT_MAX_DYNAMIC_COLUMNS = 100;
 export const PRESENCE_EXPORT_MAX_CELLS = 500_000;
+export const PRESENCE_EXPORT_MAX_PAYLOAD_BYTES = 64 * 1024 * 1024;
 export const PRESENCE_EXPORT_XLSX_MIME =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 export interface PresenceBoardExportOptions {
@@ -287,7 +302,7 @@ GET /api/presence/board/export?columns=userName,employeeNo,departmentName,status
 改 `modules/presence/api/src/status/presence-status.service.ts`：
 
 1. 从现有 `getBoard`（`:62-141`）抽出私有
-   `loadBoardData(currentUser, limits?: { maxRows?: number })`，返回
+   `loadBoardData(currentUser, limits?: { maxRows?: number; maxPayloadBytes?: number })`，返回
    `{ items: PresenceBoardEntryDto[]; scope: PlatformScope }`。所有 scope/日期/名册/缺省态/活跃记录
    查询次序与现有逻辑一致；`getBoard` 仅包一层不传 `limits`：
    `const { items } = await this.loadBoardData(...); return { items };`。
@@ -297,6 +312,15 @@ GET /api/presence/board/export?columns=userName,employeeNo,departmentName,status
    `PRESENCE_EXPORT_ROW_LIMIT_EXCEEDED`（details `{limit: PRESENCE_EXPORT_MAX_ROWS}`）。一名成员恒一行
    （含在岗缺省行），所以 `roster.length` 就是数据行数；不得等 `items` 构造或读完活跃记录后才检查。
    后续任何行数断言只是防御，不是权威检查。
+   **基础载荷预检**：仅在传入 `limits.maxPayloadBytes` 且 roster 非空时，在调用
+   `repository.listActiveRecords` **之前**调用本次新增的
+   `repository.sumActiveRecordTextBytes({ enterpriseId: scope.enterpriseId, at, userIds: rosterIds })`
+   ——它与 `listActiveRecords` 用同一组过滤条件（企业、时段、活跃、userIds），只返回该批活跃记录会被
+   载入的全部文本字段的 UTF-8 字节合计（必须完整含 `remark`；SQL 用 `octet_length` 聚合，不把文本拉到
+   JS；内存实现用 `Buffer.byteLength`，并有单测/集成测试）。再加 roster 的姓名/工号/部门文本字节，
+   若已超过 `limits.maxPayloadBytes`，**在读任何活跃记录之前**以 413
+   `PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED`（`stage:'base'`，details 带 limit/usedBytes）拒绝。
+   这是对无长度上限 `remark` 的防 OOM 前置闸；`getBoard` 不传 `limits`，不调用它、行为不变。
 2. 新增：
 
    ```ts
@@ -308,18 +332,27 @@ GET /api/presence/board/export?columns=userName,employeeNo,departmentName,status
    ```
 
    步骤固定：
-   - `const { items, scope } = await this.loadBoardData(currentUser, { maxRows: PRESENCE_EXPORT_MAX_ROWS });`
-     （一次名册/记录快照；不得先调公共 `getBoard()` 再另查；行上限已在这里的 roster 预检中生效）。
+   - `const { items, scope } = await this.loadBoardData(currentUser, { maxRows: PRESENCE_EXPORT_MAX_ROWS, maxPayloadBytes: PRESENCE_EXPORT_MAX_PAYLOAD_BYTES });`
+     （一次名册/记录快照；不得先调公共 `getBoard()` 再另查；行上限与基础载荷预检已生效）。
+   - `const baseUsedBytes = measureBasePayloadBytes(items);`（§2.4：所有 item 字符串字段，含**即使未
+     勾选也已读入的完整 `remark`**）→ 若 `baseUsedBytes > PRESENCE_EXPORT_MAX_PAYLOAD_BYTES`，在取 forms/
+     生成工作簿/写审计前抛 413 `PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED`（`stage:'base'`）；否则
+     `remainingPayloadBytes = PRESENCE_EXPORT_MAX_PAYLOAD_BYTES - baseUsedBytes`。
    - 仅当 `options.includeFormFields === true` 且存在带 `formRecordId` 的行时才读取 forms：收集这些
-     不透明 id，调用 `this.formsLink.getStatusFormRecords(currentUser, recordIds)`（同一批一次调用）。
-     若 `items` 中有候选 id 而 `this.formsLink === undefined`，抛
-     `new ApiError('PRESENCE_EXPORT_FORMS_UNAVAILABLE', '导出填报字段服务未就绪', { status: 500 })`；
-     不得静默把 forms 列当空。
+     不透明 id；若 `this.formsLink === undefined` 抛 `PRESENCE_EXPORT_FORMS_UNAVAILABLE`/500（不得静默
+     把 forms 列当空）。若 `remainingPayloadBytes <= 0` 则不再调 forms，直接 413
+     `PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED`（`stage:'forms'`，`usedBytes:baseUsedBytes`）。否则**一次**
+     调用 `this.formsLink.getStatusFormRecords(currentUser, recordIds, { maxPayloadBytes: remainingPayloadBytes })`。
+     include=false 时绝不调 forms，但基础字节预算仍生效。
+   - 若 forms 返回 `budgetExceeded === true`，或 `baseUsedBytes + forms.usedBytes > PRESENCE_EXPORT_MAX_PAYLOAD_BYTES`，
+     立即抛 413 `PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED`（`stage:'forms'`；details 的 `limit` 为常量、
+     `usedBytes` 为 `baseUsedBytes + forms.usedBytes`）；不生成表格/xlsx、不写成功审计、不返回部分文件。forms 在超限
+     时已在预算内就地停止并返回 `usedBytes`（§2.3），presence 不重新读取任何记录。
    - 把返回记录与看板行做**完整性配对**（防 confused-deputy / 交叉行）：只接受
      `record.recordId === row.formRecordId`、`record.subjectId === row.userId`、
      `record.slotKey === \`presence.status.${row.status}\`` 的记录；任何不匹配/多余/重复的记录丢弃，
      该行 forms 单元格留空（不是 500）。只有 `isDefault:false` 的行才会有 `formRecordId`。
-    - 调 `buildPresenceBoardExportTable(...)` 构造最小表格模型（其中在渲染前校验动态 forms 列数
+   - 调 `buildPresenceBoardExportTable(...)` 构造最小表格模型（其中在渲染前校验动态 forms 列数
       ≤ `PRESENCE_EXPORT_MAX_DYNAMIC_COLUMNS` 与数据区单元格数 ≤ `PRESENCE_EXPORT_MAX_CELLS`，超限按
       §2.6 抛 413；具体见 §2.4），再调 `renderPresenceBoardWorkbook(...)` 得到 Buffer。它必须能处理
       `items=[]`（只写表头）。
@@ -356,18 +389,34 @@ export interface PresenceFormsLinkRecordView {
   values: PresenceFormsLinkValueView[];
 }
 
+export interface PresenceFormsLinkReadOptions {
+  /** presence 扣掉基础行实际字节后，本次调用可用的剩余预算（UTF-8 字节） */
+  maxPayloadBytes: number;
+}
+
+export interface PresenceFormsLinkReadResult {
+  records: PresenceFormsLinkRecordView[];
+  /** 已返回 records 的 values 实际 JSON UTF-8 字节合计 */
+  usedBytes: number;
+  /** true = 预算在读取/累积途中耗尽；presence 必须 413，不得使用已返回的部分记录 */
+  budgetExceeded: boolean;
+}
+
 export interface PresenceFormsLinkPort {
   // 既有 createStatusFormRecord(...) 不改
   getStatusFormRecords(
     currentUser: CurrentUserDto,
     recordIds: string[],
-  ): Promise<PresenceFormsLinkRecordView[]>;
+    options: PresenceFormsLinkReadOptions,
+  ): Promise<PresenceFormsLinkReadResult>;
 }
 ```
 
 `recordIds` 是服务端从 `getBoard` 记录读出的 opaque `formRecordId` 集合（去重后不超过 10,000），
-绝不来自请求。返回数组的顺序不作契约，调用方以 `recordId` 配对。端口新增不破坏原有
-`@Optional() @Inject(PRESENCE_FORMS_LINK)` 创建登记路径。
+绝不来自请求。`maxPayloadBytes` 是 presence 按 `PRESENCE_EXPORT_MAX_PAYLOAD_BYTES - baseUsedBytes`
+算出的剩余预算，必须原样下传。`records` 的顺序不作契约，调用方以 `recordId` 配对。`budgetExceeded:true`
+表示 forms 已就地停读；presence **不得**把 `records` 当成可导出的部分结果使用（必须 413）。
+端口新增不破坏原有 `@Optional() @Inject(PRESENCE_FORMS_LINK)` 创建登记路径。
 
 #### 2.3.2 forms 新增批量服务方法（无新 HTTP 路由）
 
@@ -378,27 +427,47 @@ async getViewableRecordsByIds(
   actor: FormActorContext,
   currentUser: CurrentUserDto,
   recordIds: string[],
-): Promise<FormRecordDto[]>
+  options: { maxPayloadBytes: number },
+): Promise<{ records: FormRecordDto[]; usedBytes: number; budgetExceeded: boolean }>
 ```
 
-实现要求（照 `getRecordById` / `loadAuthorizedSubject` 的语义逐条对齐）：
+实现要求（照 `getRecordById` / `loadAuthorizedSubject` 的语义逐条对齐）。**关键：先元数据/授权、后
+分块读 values；不是先把全部 records 的 values 读出来再算总大小。**
 
 1. 先 `requirePermission(actor, formsPermissions.recordView)`；缺权限保持 **404**（`NotFoundException`，
-   不枚举存在性）。`recordIds` 去重；空数组返回 `[]`。非 UUID 形态的 id 直接丢弃（视作不可见，不能把
-   `invalid input syntax for type uuid` 变成 500）。
-2. 调新增 repository 方法 `findRecordsWithValuesByIds(actor.enterpriseId, ids)` **一次**批量取记录
-   与 values（不是逐条 `findRecordWithValues`）。SQL/内存都必须按 `enterpriseId` 圈定；不返回其他企业。
-3. 对每条记录用 `resolveFormSlot(record.slotKey)`（非 `resolveActiveFormSlot`，与 `getRecordById`
-   一致：历史记录在槽位状态变化后仍可读）；不存在 slot 跳过；`record.subjectType !== slot.subjectType`
-   跳过。
-4. 对出现过的每个 `slot.dataType` 分别 `resolveScope(currentUser, slot.dataType)`（`presence` 记录就是
-   `'presence'`；不要复用调用方/看板的 scope 结果）。对去重后的所有 subjectId **一次**
-   `employeeLookup.listEmployeesByIds(currentUser.enterpriseId, subjectIds)` 取实时部门；用
-   `matchesScope({ id: subject.id, enterpriseId: currentUser.enterpriseId, departmentId: subject.departmentId }, scope)`
-   逐条判断。`employeeLookup` 缺失/停用 subject 跳过。
-5. 只返回通过上述全部门槛的记录（带 values）；不返回/不区分「不存在 / 越权 / 缺定义 / slot 不存在」的原因。
-   方法不写审计、不发事件、不读 definition、不碰 file storage。
-6. 不得用 `getRecord`（port-only 无 subject 门）；不得放宽 `getRecordById` 原有的 404 语义。HTTP
+   不枚举存在性）。`recordIds` 去重；空数组返回 `{ records: [], usedBytes: 0, budgetExceeded: false }`。
+   非 UUID 形态的 id 直接丢弃（视作不可见，不能把 `invalid input syntax for type uuid` 变成 500）。
+   把 `options.maxPayloadBytes` 视为有限非负安全整数；0 是合法边界（任何非空 values 都会超限）。
+2. **Phase A：只读元数据并授权**。调新增 repository 方法
+   `findRecordsByIds(actor.enterpriseId, ids)`（**不读取 values**；SQL/内存都按 `enterpriseId` 圈定；
+   不返回其他企业），每条记录用 `resolveFormSlot(record.slotKey)`（非 `resolveActiveFormSlot`，与
+   `getRecordById` 一致：历史记录在槽位状态变化后仍可读）；不存在 slot 跳过；
+   `record.subjectType !== slot.subjectType` 跳过。对出现过的每个 `slot.dataType` 分别
+   `resolveScope(currentUser, slot.dataType)`（`presence` 记录就是 `'presence'`；不要复用调用方/看板的
+   scope 结果）；对去重后的所有 subjectId **一次** `employeeLookup.listEmployeesByIds(currentUser.enterpriseId,
+   subjectIds)` 取实时部门，用 `matchesScope({ id: subject.id, enterpriseId: currentUser.enterpriseId,
+   departmentId: subject.departmentId }, scope)` 逐条判断；缺失/停用 subject 跳过。此阶段不返回、也不
+   记录「不存在 / 越权 / 缺定义 / slot 不存在」的原因。
+3. **Phase B：仅对已授权 ID 分块读 values**。把授权通过的 ID 按确定顺序排好，**顺序**每块最多
+   `FORMS_EXPORT_READ_CHUNK_SIZE = 16` 个 ID，每块调用新增的
+   `repository.findRecordsWithValuesByIds(actor.enterpriseId, chunkIds)` 一次；**不得**
+   `Promise.all` 并发预取下一块，不得用未授权的 ID 调 values 方法，不得退回逐条
+   `findRecordWithValues`，也不得先带全量 IDs 调 values 方法。块内按 ID 顺序逐个处理。
+4. **就地记账**：对块内每条 record，`recordBytes = Buffer.byteLength(JSON.stringify(record.values ?? []),
+   'utf8')`（实际存储值快照的 UTF-8 JSON 字节；含 label/displaySnapshot 等；与写入侧
+   `FORM_FIELD_LIMITS.maxRecordValuesJsonBytes` 口径同族，但以**出库快照实际字节**为准）。在把 record
+   放进结果**之前**判断：若 `usedBytes + recordBytes > options.maxPayloadBytes`，置
+   `budgetExceeded = true`，**不**收该条及块内后续、立即退出循环且不读下一块；否则 push 并累加
+   `usedBytes`。一块处理完若还有后续块且 `usedBytes >= options.maxPayloadBytes`，也置
+   `budgetExceeded = true` 并停止（不预取下一块）。恰好等于预算允许；再 1 字节即超限。
+5. 返回 `{ records, usedBytes, budgetExceeded }`：`records` **只含预算内的已授权记录**，`usedBytes`
+   是这些 records 的 values JSON 字节合计；超限的那条及其后记录不得返回。**超预算不是抛异常**（缺权限
+   仍是 phase 0 的 404）；由 presence 看到 `budgetExceeded:true` 后统一抛 413
+   `PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED`。不写审计、不发事件、不读 definition、不碰 file storage。
+6. 峰值上界：预算内的已返回 record 累计 ≤ `maxPayloadBytes`，外加**至多一个 16 条记录的 chunk**在
+   内存中；之后没有预取。以写入侧 256 KiB/行估计，该 chunk 额外约 4 MiB（快照实际字节按上式计费）。
+   不得把全部 values 载入后再做一次汇总检查。
+7. 不得用 `getRecord`（port-only 无 subject 门）；不得放宽 `getRecordById` 原有的 404 语义。HTTP
    `GET /api/forms/records/by-id/:recordId` 行为不变，也没有新增 HTTP 路由。
 
 `FormsPort`（`modules/forms/contract/src/ports.ts`）同步声明该方法以保持公开 contract 完整；
@@ -407,12 +476,16 @@ async getViewableRecordsByIds(
 Repository 增量：
 
 - `FormsRepository` 新增
-  `findRecordsWithValuesByIds(enterpriseId: string, ids: string[]): Promise<FormRecordDto[]>`。
-- `InMemoryFormsRepository` 按 enterprise + id 集合过滤，并带出每个 record 的 values（按
-  `sortOrderSnapshot` 排序）。
-- `PostgresFormsRepository` 用两次批量查询（记录 `WHERE enterprise_id=$1 AND id = ANY($2::uuid[])`，
-  值 `WHERE enterprise_id=$1 AND record_id = ANY($2::uuid[]) ORDER BY record_id, sort_order_snapshot ASC`）
-  后按 recordId 组装；空 ids 不查库。禁止逐条查询。
+  `findRecordsByIds(enterpriseId: string, ids: string[]): Promise<FormRecordDto[]>`：只取 record 元数据
+  （**不含 values**，不调 `listValuesByRecordId`），供 Phase A 授权。
+- `FormsRepository` 新增
+  `findRecordsWithValuesByIds(enterpriseId: string, ids: string[]): Promise<FormRecordDto[]>`：只接受
+  Phase B 的 ≤16 条 chunk；返回值按 `sortOrderSnapshot` 排序。
+- `InMemoryFormsRepository` 两个方法都按 enterprise + id 集合过滤，且 values 仅第二个方法带出。
+- `PostgresFormsRepository`：元数据方法一条查询；values 方法每个 chunk 两次批量查询（记录
+  `WHERE enterprise_id=$1 AND id = ANY($2::uuid[])`，值 `WHERE enterprise_id=$1 AND record_id =
+  ANY($2::uuid[]) ORDER BY record_id, sort_order_snapshot ASC`）后按 recordId 组装；空 ids 不查库。
+  禁止逐条查询；value 读取调用必须能由测试证明是按 chunk 而不是全量一次。
 
 #### 2.3.3 gateway 宿主适配器
 
@@ -420,12 +493,17 @@ Repository 增量：
 
 - 把现有 `createStatusFormRecord` 内联的 actor 构建抽为私有 helper（仍从真实 `currentUser` 取
   enterpriseId / userId / account / 该用户当前 permissions；**不得用 system/admin actor**）。
-- 实现 `getStatusFormRecords(currentUser, recordIds)`：
-  - 调 `formsService.getViewableRecordsByIds(actor, currentUser, recordIds)`；
+- 实现 `getStatusFormRecords(currentUser, recordIds, options)`：
+  - 调 `formsService.getViewableRecordsByIds(actor, currentUser, recordIds, options)`；
   - 只保留 `slotKey.startsWith('presence.status.')` 且 `subjectType === 'employee'` 的记录，映射为
     presence 的本地窄 DTO；**不要**把 forms 的 `FormRecordDto` 整对象透传给 presence；
-  - `NotFoundException` → 返回 `[]`（无 `forms:record:view` 时基础导出仍成功）；其他异常原样抛出；
-  - 不读 definition、不下载文件、不重试、不把异常改成 403/空成功。
+  - `usedBytes` 与 `budgetExceeded` **原样透传**（即使 adapter 随后过滤掉非 presence 记录，也不得把
+    `usedBytes` 改小或把 `budgetExceeded` 改 false——保守多计、绝不少计）；`records` 为空时也要保留
+    预算结果；
+  - `NotFoundException` → 返回 `{ records: [], usedBytes: 0, budgetExceeded: false }`（无
+    `forms:record:view` 时基础导出仍成功）；其他异常原样抛出；
+  - 不读 definition、不下载文件、不重试、不把异常改成 403/空成功；预算超限不在这里抛，交给 presence
+    统一映射。
 - `PresenceFormsLinkModule`/`GatewayModule` 的装配保持现状；不新增 provider/controller。
 
 **为什么不是直接调 forms HTTP**：这台 gateway 内嵌两个模块，内嵌阶段经宿主适配器直调同一个 service
@@ -490,6 +568,34 @@ Repository 增量：
      超限分别抛 413 的 `PRESENCE_EXPORT_COLUMN_LIMIT_EXCEEDED`（details `{limit:100}`）/
      `PRESENCE_EXPORT_CELL_LIMIT_EXCEEDED`（details `{limit:500000}`）。**不得**截断、静默丢弃多余列或
      只写一部分行来迎合上限；失败时不写成功审计、不返回部分文件。
+8. **聚合字节预算（64 MiB，所有导出都生效）**：
+   - 常量 `PRESENCE_EXPORT_MAX_PAYLOAD_BYTES = 64 * 1024 * 1024`（67,108,864 bytes）。统一按
+     `Buffer.byteLength(..., 'utf8')` 计**UTF-8 字节**（不是 JS 字符串 `.length`）。
+   - **基础侧实际计费**：本模块导出纯函数 `measureBasePayloadBytes(items)`，逐项累加每个
+     `PresenceBoardEntryDto` 的**所有字符串字段**（`userName`/`employeeNo`/`departmentName`/`status`/
+     `statusLabel`/`startAt`/`endAt`/`remark` 及 ID 字段；空/undefined 计 0）。因为 `loadBoardData`
+     已经物化整行，**即使请求未选 `remark` 列，完整 `remark` 也计入**——否则“取消勾选备注”会成为
+     绕过字节预算的后门。该值是 `baseUsedBytes`，从剩余预算中扣除。
+   - **forms 侧实际计费**：forms 对每个已授权记录在收入结果前计算
+     `Buffer.byteLength(JSON.stringify(values ?? []), 'utf8')`（含快照 label/displaySnapshot 等）；不是
+     输入时估算的 256KiB，而是本次真正读到的 JSON 快照字节。分块读取/在途停读见 §2.3；presence 只
+     接受 `baseUsedBytes + usedBytes ≤ 64MiB` 且 `budgetExceeded=false` 的结果。
+   - **前置与剩余预算**：`loadBoardData` 在 `listActiveRecords` 前以新增
+     `repository.sumActiveRecordTextBytes(...)` 对活跃记录文本（至少完整 `remark` 与快照文本）做聚合预检，
+     加 roster 文本字节后若已超限就在读活跃记录前 413；取到 `items` 后以 `measureBasePayloadBytes` 再校
+     一次，剩余 `PRESENCE_EXPORT_MAX_PAYLOAD_BYTES - baseUsedBytes` 传给 forms 端口。任何一处
+     `budgetExceeded` 或合计超限都立即 413 `PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED`（details
+     `{limit, usedBytes, stage:'base'|'forms'}`），**不**渲染表格/工作簿、**不**写成功审计、**不**发
+     部分文件。
+   - **为什么是 64 MiB**：写入侧 `FORM_FIELD_LIMITS.maxRecordValuesJsonBytes = 256 * 1024 =
+     262,144`（`modules/forms/contract/src/fields.ts:15-29`），10,000 行仅 forms values 理论最坏
+     `10,000 × 262,144 = 2,621,440,000` bytes（约 2.44 GiB）；64 MiB≈该最坏值的 1/39，也恰好约等于
+     256 条满载 256KiB 记录。它给 10k 行、多列的正常中文导出留出空间，同时相对 §2.9 的 256MiB RSS
+     回退触发线留出约 4 倍余量给 JS 对象/XML/zip 开销。32 MiB 会让多列中文基准过早触顶；64 MiB 是
+     本任务包的工程预算决策，仍须用 §4.4 的近上限基准验证 RSS/耗时。静态表头/每列一次的表头
+     label 属有界的固定开销，不逐行计费；记录元数据（无 values）受 10k ID 上限约束。
+   - 既有行数/动态列/单元格上限不会因为字节预算而放宽；四者同时生效。**不得**在超限后截断、跳过、
+     抽样或只返回预算内前缀。
 
 ### 2.5 审计（成功一条，先审计再返回）
 
@@ -577,6 +683,7 @@ async exportBoard(
 | 超过 10,000 个数据行 | 413，`PRESENCE_EXPORT_ROW_LIMIT_EXCEEDED` | roster 构建后、`listActiveRecords` / forms / 工作簿 / 成功审计前拒；details 含 `limit:10000` |
 | 动态 forms 列超过 100 | 413，`PRESENCE_EXPORT_COLUMN_LIMIT_EXCEEDED` | 已读授权 forms 并形成列后、渲染工作簿前拒；details 含 `limit:100`；不返回部分文件 |
 | 数据区单元格数超过 500,000 | 413，`PRESENCE_EXPORT_CELL_LIMIT_EXCEEDED` | 同上，渲染前拒；details 含 `limit:500000`；不是截断/丢列 |
+| 聚合文本载荷超过 64 MiB | 413，`PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED` | 基础侧：roster 后、`listActiveRecords` 前用聚合查询预检，取到行后按实际再校；forms 侧：剩余预算下分块读取，在收入每条前累计、超限即停且不预取下一块。details `{limit, usedBytes, stage:'base'\|'forms'}`；不渲染/不写成功审计/不返回部分文件 |
 | 有候选 formRecordId 但 `PRESENCE_FORMS_LINK` 未装配 | 500，`PRESENCE_EXPORT_FORMS_UNAVAILABLE` | fail-loud 部署错误，不伪装成空列 |
 | 无 `forms:record:view` | **不是错误**：200，仅基础列（没有动态 forms 列） | 适配器把该 404 映射为空集；不 403 |
 | 记录不存在/越权/未知 slot/与 board 行不匹配 | 200，该行 forms 单元格为空（且不贡献列名） | 不泄露存在性/不泄露 label |
@@ -739,14 +846,18 @@ return result;
 - 锁文件 diff 只允许：`modules/presence/api` 的 `write-excel-file` 与测试 `fflate`、`apps/gateway-api`
   的测试 `fflate`，以及 `write-excel-file`、`fflate`、`archiver-node` 和其完整传递闭包的新锁条目
   （含 integrity）。不因添加依赖更新无关包版本、不改 `pnpm.overrides`；完整新增包清单在 PR 列出。
-- 构建与基准：Node 22（CI / `node:22-bookworm-slim` 生产镜像）下跑通构建和**多列**基准，至少覆盖：
-  1. `1,000` 行 × 7 基础列 + **100 个**动态 text/textarea 字段（每字段 100 汉字）= 107,000 数据单元格；
-  2. `5,000` 行 × 7 基础列 + **50 个**动态字段 = 285,000 数据单元格；
-  3. `10,000` 行 × 7 基础列 + **20 个**动态字段 × 100 汉字备注 = 270,000 数据单元格；
-  数据中含中文、`constructor`、`toString`、非法 XML 控制字符与长备注。记录三次中位耗时、进程 RSS
-  增量、输出字节数。建议触发线（只作回退评审触发线，不是产品 SLA）：10k 场景单次 >10s 或 RSS 增量
-  >256 MiB，或 OOM / 文件打不开 → 按 §0 回退评审。`10,000 × (7 + 100)` 超过 500,000 单元格上限，
-  不能用该组合做“通过”基准。不得把未验证的本地 Node 24 结果当 Node 22 证据。
+- 构建与基准：Node 22（CI / `node:22-bookworm-slim` 生产镜像）下跑通构建和**多列、长文本**基准；
+  每个场景都必须满足新的 `baseUsedBytes + forms usedBytes ≤ 64 MiB` 并以实测值记录（fieldKey/label 用
+  短名，字段值为 100 汉字 textarea；按实际 JSON 字节计数，若超预算就减少字段，不得放宽预算）：
+  1. `1,000` 行 × 7 基础列 + **100 个**动态字段；
+  2. `5,000` 行 × 7 基础列 + **20 个**动态字段；
+  3. `10,000` 行 × 7 基础列 + **8 个**动态字段 + 100 汉字备注；
+  4. **10,000 行含长文本的近预算场景**：在上述 10k 场景中把文本调整到实际计费约 60–63 MiB（不超
+     64 MiB），专门观察 RSS 与耗时；不得为凑“通过”把计数降到明显远离预算。
+  数据中含中文、`constructor`、`toString`、非法 XML 控制字符与长备注。每例记录实测 payload bytes、
+  三次中位耗时、进程 RSS 增量、输出字节数。建议触发线（只作回退评审触发线，不是产品 SLA）：10k
+  场景单次 >10s 或 RSS 增量 >256 MiB，或 OOM / 文件打不开 → 按 §0 回退评审。不得把未验证的本地
+  Node 24 结果当 Node 22 证据。
 - 只保留最小适配边界：库的 import 只允许在 `presence-board-export.workbook.ts`，不要扩散到 service/
   controller/web；这使回退 `exceljs` 是局部改动。
 
@@ -771,9 +882,14 @@ return result;
    无 macros/外部链接；`Content-Type/Content-Disposition/Cache-Control/nosniff` 正确，文件名/头无 CRLF，
    文件名只由服务端生成；错误响应是 JSON envelope 且不带 xlsx 头；真实 xlsx 回归覆盖
    `constructor`/`toString` 文本与非法 XML 控制字符。
-9. **资源**：10,000 行在 roster 后、活跃记录/forms 读取前被预检拒绝（不是 `loadBoardData` 全量取完
-   才拒）；动态列 ≤100、数据单元格 ≤500,000 在渲染前硬拒且不截断；forms 批量读非逐条 N+1；未把任意
-   查询参数传成 SQL/ID 列表；大范围不会绕过 scope 或超时拖垮；多列基准结果与回退结论有证据。
+9. **资源与聚合字节预算**：10,000 行在 roster 后、活跃记录/forms 读取前被预检拒绝；动态列 ≤100、
+   数据单元格 ≤500,000 在渲染前硬拒；**64 MiB 聚合预算**真正限制峰值——基础侧在 `listActiveRecords`
+   前用 `sumActiveRecordTextBytes` 聚合预检（不是读完 remark 再拒）、取行后用 `measureBasePayloadBytes`
+   实际计费；`remark` 即使未选列也计入；剩余预算传入 forms 端口，forms **先只读元数据并授权**，再按
+   ≤16 条 chunk 顺序读 values，在收入每条前累计检查、超限即停且不预取下一块；不得全量先读 values 再
+   算总大小。超限（基础/forms）均 413 `PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED`、无 xlsx、无成功审计、
+   无部分文件。forms 批量读不是逐条 N+1、未把任意查询参数当 ID 列表；多列/长文本/近预算基准与
+   回退结论有证据。
 10. **模块边界/DDL**：presence 源码无 forms import、无 `forms.*` SQL、无跨 schema join；gateway 适配器
     只有薄映射；无新 HTTP forms 路由；无新迁移/表/权限/seed；`getRecordById` 的 404 语义仍保留。
 11. **依赖**：偏差有评审确认记录；旧 4.1.1 证据未被当作现行结论；当前 4.1.x 候选的**精确版本**、
@@ -797,22 +913,27 @@ src/index.ts                       (修改) # export * 新文件
 
 ```text
 package.json                                      (修改) # dependencies: 复审通过的 write-excel-file 精确版本；devDependencies: fflate 0.8.4（精确）
-src/status/presence-status.service.ts             (修改) # loadBoardData + roster 预检；exportBoard；审计；上限
+src/status/presence-status.service.ts             (修改) # loadBoardData + roster/字节预检；exportBoard；审计；上限
 src/status/presence-board.controller.ts           (修改) # GET export + Query DTO + 二进制响应头
 src/status/presence-board-export.dto.ts           (新增) # Query DTO（columns 保持 string）+ 纯解析函数
-src/status/presence-board-export.workbook.ts      (新增) # 表格模型/动态列/文本转义/ write-excel-file 适配
-src/status/presence-board-export.workbook.spec.ts (新增) # 纯表格、公式注入、10k 行生成
-src/status/presence-status.service.spec.ts        (修改) # export 单测；formsLink mock 补新方法
-src/forms-link/presence-forms-link.port.ts        (修改) # +本地窄类型 + getStatusFormRecords
+src/status/presence-board-export.workbook.ts      (新增) # 表格模型/动态列/文本转义/measureBasePayloadBytes/write-excel-file 适配
+src/status/presence-board-export.workbook.spec.ts (新增) # 纯表格、公式注入、10k 行、基础字节记账
+src/status/presence-status.service.spec.ts        (修改) # export/字节预算单测；formsLink 新结果；repo mock +sumActiveRecordTextBytes
+src/forms-link/presence-forms-link.port.ts        (修改) # +本地窄类型 + getStatusFormRecords 读选项/预算结果
+src/db/presence.repository.ts                     (修改) # +sumActiveRecordTextBytes(query)
+src/db/in-memory-presence.repository.ts           (修改) # 同过滤条件聚合文本字节
+src/db/postgres-presence.repository.ts            (修改) # octet_length 聚合查询（不传文本到 JS）
+src/db/in-memory-presence.repository.spec.ts      (修改) # 聚合过滤/UTF-8 字节断言
+src/db/postgres-presence.repository.integration.spec.ts (修改) # PG-gated 聚合查询真跑断言
 ```
 
-不修改：`presence.module.ts`、repository、migrations、manifest/permissions、`index.ts`（端口已导出）、
+不修改：`presence.module.ts`、migrations、manifest/permissions、`index.ts`（端口已导出）、
 任何 DDL。
 
 ### `modules/forms/contract`
 
 ```text
-src/ports.ts   (修改) # FormsPort + getViewableRecordsByIds 声明
+src/ports.ts   (修改) # FormsPort + getViewableRecordsByIds（maxPayloadBytes 选项/预算结果）声明
 ```
 
 不修改：slots（已 active）、permissions/manifest/seed、DTO 定义、事件。
@@ -820,13 +941,13 @@ src/ports.ts   (修改) # FormsPort + getViewableRecordsByIds 声明
 ### `modules/forms/api`
 
 ```text
-src/forms/forms.service.ts                        (修改) # +getViewableRecordsByIds（逐条门、批量 scope/员工）
-src/forms/forms.service.spec.ts                   (修改) # 批量门/跨 dataType/无权限/空集/调用次数
-src/db/forms.repository.ts                        (修改) # +findRecordsWithValuesByIds
-src/db/in-memory-forms.repository.ts              (修改) # 批量实现
-src/db/in-memory-forms.repository.spec.ts         (修改) # 批量取回/企业隔离/values 按 sortOrderSnapshot 排序
-src/db/postgres-forms.repository.ts               (修改) # 两条 ANY 批量 SQL + 内存分组
-src/db/postgres-forms.repository.integration.spec.ts (修改) # PG-gated 批量真库断言
+src/forms/forms.service.ts                        (修改) # +getViewableRecordsByIds（先元数据授权→≤16 chunk→逐条预算累计）
+src/forms/forms.service.spec.ts                   (修改) # 先元数据后授权/≤16 chunk/预算停读/无权限/空集
+src/db/forms.repository.ts                        (修改) # +findRecordsByIds（仅元数据）+findRecordsWithValuesByIds（按 chunk）
+src/db/in-memory-forms.repository.ts              (修改) # 元数据/带 values 两种批量实现
+src/db/in-memory-forms.repository.spec.ts         (修改) # 两方法/无 values 泄漏/企业隔离/values 排序
+src/db/postgres-forms.repository.ts               (修改) # 元数据查询 + 按 chunk 的 ANY values 查询/内存分组
+src/db/postgres-forms.repository.integration.spec.ts (修改) # PG-gated 两方法与 chunk 批量真库断言
 ```
 
 不修改：`forms-record.controller.ts`（不新增 HTTP）、`forms.controller.ts`、`forms.module.ts`、`index.ts`
@@ -835,8 +956,8 @@ src/db/postgres-forms.repository.integration.spec.ts (修改) # PG-gated 批量�
 ### `apps/gateway-api`
 
 ```text
-src/forms-link/presence-forms-link.adapter.ts      (修改) # +getStatusFormRecords；actor helper；只吞 404
-src/forms-link/presence-forms-link.adapter.spec.ts (新增) # 映射/actor/404/故障传播单测
+src/forms-link/presence-forms-link.adapter.ts      (修改) # +getStatusFormRecords（预算选项/usedBytes/budgetExceeded 透传）；只吞 404
+src/forms-link/presence-forms-link.adapter.spec.ts (新增) # 映射/actor/预算结果透传/404/故障传播单测
 src/presence-board-export.e2e-spec.ts              (新增) # in-memory 全链 e2e（安全/二进制断言）
 src/presence.e2e-spec.ts                           (修改) # PG-gated 基础列导出真库断言（追加，不改旧断言）
 package.json                                       (修改) # devDependencies: fflate 0.8.4（精确）
@@ -876,7 +997,7 @@ pnpm-lock.yaml   (修改) # 只加复审通过的 write-excel-file、fflate、ar
 
 **无 DDL / 无迁移**：不新增、不修改 `modules/presence/api/src/db/migrations/**` 或
 `modules/forms/api/src/db/migrations/**`，不新增 schema/表/列/索引，不动 `db:setup`/`db:generate`；
-仓储读写只新增 `forms` 的查询方法。没有删除文件。
+仓储只新增只读查询：`forms` 的元数据/批量值方法，以及 `presence` 的聚合文本字节查询；均无 DDL。没有删除文件。
 
 ## 4. 验证
 
@@ -984,6 +1105,10 @@ PG env gate 的假绿陷阱：`pnpm test:db` 必须有 `RUN_POSTGRES_INTEGRATION
 - 真实调用 `writeXlsxFile(...).toBuffer()` 生成 10,000 行 × 7 基础列成功（结果以 `PK` 开头、非空），
   另生成 1,000 行 × 27 列（7 基础 + 20 动态字段）验证多列真实工作簿；空 items 生成只有表头的合法
   xlsx；记录生成字节数/耗时供 PR 基准使用（不对机器相关耗时做脆断言）。
+- **基础载荷记账 helper**：`measureBasePayloadBytes(items)` 对多字节中文与巨大 `remark` 精确按 UTF-8
+  累加，覆盖每个 item 的**全部字符串字段**（尤其未勾选 `remark` 仍计入）、空值计 0、不把数字/对象计作
+  文本；选中列不同不改变基础计数（整行已被 `loadBoardData` 物化）。`PRESENCE_EXPORT_MAX_PAYLOAD_BYTES`
+  常量等于 `64 * 1024 * 1024`（测试直接断言，防悄悄改预算）。
 
 #### 4.2.4 presence service 单测（`presence-status.service.spec.ts`）
 
@@ -993,15 +1118,32 @@ PG env gate 的假绿陷阱：`pnpm test:db` 必须有 `RUN_POSTGRES_INTEGRATION
   （`code=PRESENCE_EXPORT_ROW_LIMIT_EXCEEDED`, `status=413`, details.limit=10000），且
   `repository.listActiveRecords` **未被调用**，formsLink、workbook 生成、audit 也未被调用；roster
   10,000 可通过预检。同一 roster 下不设 limits 的 `getBoard` 仍正常（不新增看板上限、原行为不变）。
+- **基础字节预检在活跃记录之前**：mock roster 正常、`repository.sumActiveRecordTextBytes` 返回使
+  `roster 文本 + 记录文本 > 64MiB` 的数值 → `exportBoard` reject
+  `PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED`（413，details `{limit:67108864, usedBytes, stage:'base'}`），
+  `listActiveRecords` / `getStatusFormRecords` / workbook 渲染 / audit **均未被调用**；`getBoard` 不传
+  limits 时**不调用** `sumActiveRecordTextBytes`。再以 `measureBasePayloadBytes(items)` 超限的输入验证
+  取行后的实际校验同样在取 forms/render/audit 前 413（`includeFormFields:false` 也必须触发）。
 - **动态列/单元格上限**：include=true 且 fake 返回 101 个不同动态列 → reject
   `PRESENCE_EXPORT_COLUMN_LIMIT_EXCEEDED`（413）；按公式构造 >500,000 数据区的列/行组合 → reject
   `PRESENCE_EXPORT_CELL_LIMIT_EXCEEDED`（413）；两者都在 workbook 生成/成功审计前拒绝（纯边界数值在
   workbook 单测覆盖，service 单测确认错误映射与无 audit/无部分文件）。动态列=100 且行数等未触格上限时
   允许进入渲染，不因仅多列就拒绝。
+- **聚合字节预算交接与拒绝（forms 侧）**：基础字节已扣后，`getStatusFormRecords` 必须收到
+  `{ maxPayloadBytes: 67108864 - baseUsedBytes }`；port 返回 `{ records, usedBytes, budgetExceeded }`。
+  - fake 返回 `budgetExceeded:true`（即使 `records` 有部分、`usedBytes < remaining`）→ 413
+    `PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED`，details `{limit, usedBytes: base+used, stage:'forms'}`；
+    workbook 渲染与 audit 未调用，export 以 rejection 结束（不返回对象）；controller 在 await 成功后才设
+    成功头，故不返回部分文件。
+  - fake 返回 `budgetExceeded:false` 但 `baseUsedBytes + usedBytes > limit` → 仍 413（双保险）；
+    `base + used === limit` → 允许进入渲染（边界用 `>` 不是 `>=`）。
+  - `remainingPayloadBytes <= 0` 且有候选 formRecordId → 不调用 forms 直接 413（stage forms）；
+    无候选时仍可正常基础导出。
+  - `includeFormFields:false` 时即使不读 forms 也必须执行基础字节预检；成功时调用参数不含 forms。
 - `includeFormFields:false` → 不调用 `getStatusFormRecords`；带候选 id 但 formsLink 为 undefined 且
   include=true → `PRESENCE_EXPORT_FORMS_UNAVAILABLE`/500，无 audit。候选为空（全员在岗）时不因缺
   link 失败且不调用 forms。
-- include=true：一次 `getStatusFormRecords(currentUser, ids)`；按 recordId 配对，正确行有 forms 值，
+- include=true：一次 `getStatusFormRecords(currentUser, ids, {maxPayloadBytes: remaining})`；按 recordId 配对，正确行有 forms 值，
   其余行空；返回错 `subjectId` / 错 `slotKey` / 多余 recordId 的项被忽略；fake 返回部分记录（模拟
   无权/不存在）时其他行仍留空而非整次失败。`getStatusFormRecords` 抛非 404 → export reject，无 audit。
 - 审计：成功的 `record` 恰一次，包含 actorUserId/actorAccount/action/resourceType/traceId/ip/
@@ -1009,34 +1151,59 @@ PG env gate 的假绿陷阱：`pnpm test:db` 必须有 `RUN_POSTGRES_INTEGRATION
   固定顺序 base columns、forms columns（slotKey/fieldKey/label）、rowCount=items.length；**整个 audit
   payload 的 JSON 不含测试中的秘密表单值**。审计抛错时 export reject（不会悄悄跳过审计）。
 - 旧的 `getBoard`、登记、`getEmployeeStatus` 等测试不得改写语义；formsLink mock 只补新方法默认
-  `mockResolvedValue([])`。
+  `mockResolvedValue({ records: [], usedBytes: 0, budgetExceeded: false })`，且 `MockPresenceRepository`
+  补 `sumActiveRecordTextBytes: vi.fn().mockResolvedValue(0)`（不补会类型红）。
+- **presence repository 聚合查询**：`in-memory-presence.repository.spec.ts` 与 PG-gated
+  `postgres-presence.repository.integration.spec.ts` 增断言：`sumActiveRecordTextBytes` 与
+  `listActiveRecords` 用同一组过滤（enterprise、有效时段、未取消、userIds），合计包含完整
+  `remark`（多字节 UTF-8；不是字符数）及其它会被加载的文本字段，无匹配时 0，不能把其他用户/已取消
+  记录算入；PG 用例真跑，不 skip。
 
 #### 4.2.5 forms service / repository
 
 - `getViewableRecordsByIds`：无 `forms:record:view` → 404（不是返回空；由 gateway adapter 转为空集）；
   记录不存在/其他企业/未知 slot/`subjectType` 不匹配 → 不返回；subject 不在该 slot `dataType` 的 scope
   （**profile 与 presence 各自用不同 scope 的混合批次**分别验，防写死 `presence`）→ 不返回；实时部门用的
-  是 `employeeLookup` 最新部门，不是记录快照；本人/范围内记录返回含 values 的 DTO。
-- 批量/调用次数：一次 `repository.findRecordsWithValuesByIds`；`employeeLookup.listEmployeesByIds` 只调
-  一次（去重 subjectIds）；`resolveScope` 对每个出现的 dataType 各一次；不得出现逐记录查库/逐记录
-  lookup 的 N+1。
+  是 `employeeLookup` 最新部门，不是记录快照；本人/范围内记录以 `{records, usedBytes, budgetExceeded}`
+  返回；`budgetExceeded` 时 `records` 只是预算内前缀，调用方不得输出它。
+- **两阶段调用顺序（禁止“先全量读 values”）**：Phase A 调 `findRecordsByIds` **一次**且只取元数据
+  （断言未调用 `findRecordWithValues`/`listValuesByRecordId`，返回的 values 未加载）；只有经授权过滤的
+  ID 才进 Phase B。Phase B 的 `findRecordsWithValuesByIds` 每次只收到 **≤16 个已授权 ID** 的 chunk，
+  块间串行、不得 `Promise.all`；授权记录多于 16 时不得出现“一次传全部 ID”的调用，未授权/越权的 ID
+  不得出现在任何 values 调用参数中。`employeeLookup.listEmployeesByIds` 只调一次；`resolveScope` 对每个
+  出现的 dataType 各一次；不得逐记录查库/逐记录 lookup 的 N+1。
+- **聚合预算（真实字节、逐条 checkpoint）**：
+  - 用 in-memory fixture 直接造一条实际序列化 values JSON 接近 256 KiB 的记录（可绕过 HTTP 输入上限；
+    以 `Buffer.byteLength(JSON.stringify(record.values))` 实测为 `S`）。`maxPayloadBytes=S` →
+    `{records:[record], usedBytes:S, budgetExceeded:false}`；`maxPayloadBytes=S-1` →
+    `budgetExceeded:true, records:[], usedBytes:0`。超限那条不得进入 `records`。
+  - 多 chunk 累积：造 ≥17 条已授权小记录；当预算只够第一块时，第一块收满后置
+    `budgetExceeded:true`，**不再调用第二块的 values 查询**（用 repository spy 证明调用次数/入参）；当
+    预算在某块中间被突破时，只返回该块内此前的小记录，超限条及之后不再收、不再读下一块。
+  - 累积字节必须用**存储值快照 JSON**（包含 `fieldLabelSnapshot`/`displaySnapshot` 等），不是只算
+    `value` 字符串或字符数；`usedBytes` 等于已返回 records 的该量合计；边界恰好等于预算允许，+1 字节
+    置 `budgetExceeded:true`。未授权记录不读 values、也不占预算。超限不抛异常（由 presence 映射 413）。
 - 非法 UUID 形态的 id 被忽略而不抛 500；空记录集/空 values 的返回；不写审计/事件/不改旧
   `getRecordById` 的结果与 404 行为（旧测试全绿）。
-- `in-memory-forms.repository.spec.ts`（新增断言，补进 §3 清单）：`findRecordsWithValuesByIds` 对多
-  record 一次取回全部并带 values、values 按 `sortOrderSnapshot` 升序；空 ids → `[]`；未知 id 忽略；
-  其他 enterprise 的记录不返回。以上内存断言落在该 repository spec，`forms.service.spec.ts` 只验
-  门/批量调用，不重复宣称仓库实现已验。
-- `postgres-forms.repository.integration.spec.ts`（PG-gated）：新方法一次取回多条 record + values，
-  values 按 `sort_order_snapshot` 排序；空 ids → `[]`；其他 enterprise 的 id 不入结果。跑时确认
-  `RUN_POSTGRES_INTEGRATION=true` 且用例非 skip。
+- `in-memory-forms.repository.spec.ts`（新增断言，补进 §3 清单）：`findRecordsByIds` 只返回元数据、
+  **不带 values**；`findRecordsWithValuesByIds` 对多 record 一次取回并带 values、values 按
+  `sortOrderSnapshot` 升序；两方法空 ids → `[]`、未知 id 忽略、其他 enterprise 不返回。以上内存断言
+  落在该 repository spec，`forms.service.spec.ts` 只验门/调用顺序/预算，不重复宣称仓库实现已验。
+- `postgres-forms.repository.integration.spec.ts`（PG-gated）：两方法都按 enterprise 圈定、一次取回
+  多条；`findRecordsByIds` 不载入 values；带 values 的批量方法 values 按 `sort_order_snapshot` 排序；
+  空 ids → `[]`、其他 enterprise 的 id 不入结果。PG 本次验证的是按 chunk ID 列表查询（例如 16 条）的
+  真实 SQL，不是全量一次。跑时确认 `RUN_POSTGRES_INTEGRATION=true` 且用例非 skip。
 
 #### 4.2.6 gateway adapter 单测
 
 - 用真实 `currentUser` 结构构建 actor（enterpriseId/userId/account/权限码逐一相等），传入
-  `getViewableRecordsByIds`；只映射 `presence.status.*` 且 `subjectType==='employee'` 的记录，保留
-  fieldKey/label/fieldType/value/displaySnapshot/sortOrder。
-- `getViewableRecordsByIds` 抛 `NotFoundException` → 返回 `[]`；抛普通 Error/DB 错 → 原样 reject，
-  不吞成空数组。
+  `getViewableRecordsByIds`（含 `{maxPayloadBytes}`）并返回其预算结果；只映射
+  `presence.status.*` 且 `subjectType==='employee'` 的记录，保留 fieldKey/label/fieldType/value/
+  displaySnapshot/sortOrder。`usedBytes`/`budgetExceeded` **原样透传**（过滤掉非 presence 记录后也不
+  得改小/清零；`budgetExceeded` 与 records 同时返回时调用方必须拒绝）。
+- `getViewableRecordsByIds` 抛 `NotFoundException` → 返回 `{records:[], usedBytes:0, budgetExceeded:false}`
+  （无 `forms:record:view` 时基础导出仍成功）；抛普通 Error/DB 错 → 原样 reject，不吞成空数组；
+  不得因 `budgetExceeded:true` 在 adapter 内抛错或静默截断。
 
 #### 4.2.7 in-memory e2e（新建 `presence-board-export.e2e-spec.ts`，并加入根 `test:e2e`）
 
@@ -1071,8 +1238,9 @@ PG env gate 的假绿陷阱：`pnpm test:db` 必须有 `RUN_POSTGRES_INTEGRATION
 - **DTO/错误**：未认证 → 401 JSON；无 board:view → 403 JSON；`columns` 缺失、`columns=userName,evil`、
   `columns=userName,userName`、`includeFormFields=yes`、`includeFormFields=true&departmentId=<D2>` 均
   400 JSON envelope（`success:false`, `code:'HTTP_400'`, traceId 非空，Content-Type JSON），不得出现 xlsx 头；
-  错误响应内容不含 `SECRET_D1`。413 的行/列/单元格上限由 workbook/service 单测覆盖（不为了 e2e 造
-  10k+ 用户）；可选地用替身 service 验证控制器错误 envelope。
+  错误响应内容不含 `SECRET_D1`。413 的行/列/单元格与 64MiB 聚合预算上限由 workbook/forms/service
+  单测覆盖（不为了 e2e 造 10k+ 用户或 64MiB 请求）；可选地用替身 service 验证控制器错误 envelope，
+  并确认 service reject 时 controller 未设成功头。
 - **防假绿**：此 e2e 必须在 `pnpm test:e2e` 的显式枚举里实际运行（输出文件数 11→12）；测试要解包
   响应体断言 `SECRET` 的有无，不能只断言 200。用真实 `write-excel-file`，不要 mock 工作簿/FormsService。
   Supertest 读二进制响应须用 `.buffer(true).parse(...)` 保留 Buffer，并断言
@@ -1093,6 +1261,9 @@ service 单测（伪端口只返回部分记录）证明。e2e 必须覆盖的�
 - 加上 §4.2.5 的 forms repository PG 批量用例。运行时 `pnpm test:db` 与 `pnpm test:e2e:postgres`（或
   `verify:full`）输出必须显示这两个文件/新用例实际执行且 passed，不是 skipped。其余 forms 列安全断言由
   in-memory e2e + forms 单测 + gateway adapter 单测覆盖，**PG-gated 不替代它们**。
+- `modules/presence/api/src/db/postgres-presence.repository.integration.spec.ts`（`test:db` 内）也须
+  真跑新增的 `sumActiveRecordTextBytes` 聚合断言（与 `listActiveRecords` 同过滤、含多字节 remark），并
+  在输出中确认非 skipped。
 
 ### 4.3 还原度门禁 A/B（UI 改动）
 
@@ -1100,8 +1271,9 @@ service 单测（伪端口只返回部分记录）证明。e2e 必须覆盖的�
   裸 `<button>/<input>/<select>`，不出现 emoji 图标；`styles.css` 新增规则只用 `var(--*)` token，
   不写 hex/px 魔法值；图标只用 `Icon name="doc"`；新增文案逐字引用 §2.8 文本并在 spec 断言。
 - **L2**：没有看板/导出 Modal 设计稿，按设计系统 + 既有看板/组织成员页范式验收（不声称 L1）。
-- **B 类**：实现者提交截图（看板页头、Modal 默认/全不选 disabled/勾选 forms/导出中/413 行-列-单元格错误/成功
-  Toast），评审人按 `docs/development-workflow.md` §7 与 `docs/design/ui-handoff/design/tokens.css`、
+- **B 类**：实现者提交截图（看板页头、Modal 默认/全不选 disabled/勾选 forms/导出中/413
+  行-列-单元格-字节预算错误/成功 Toast），评审人按 `docs/development-workflow.md` §7 与
+  `docs/design/ui-handoff/design/tokens.css`、
   组织成员列表的组件语法并排核对交互态；长中文错误不撑破弹窗、窄屏不溢出。结论（含不足/修复）
   记录 PR 和 verification-log。B 类不是 A 脚本的替代。
 
@@ -1112,9 +1284,10 @@ service 单测（伪端口只返回部分记录）证明。e2e 必须覆盖的�
   devDependency）及其完整传递闭包（至少 `archiver-node`、`readdir-glob` 等），不得有无关升级。
   记录每个新增包的 license、package tarball integrity/registry、有无 install script/原生依赖与 Node
   engines；确认没有引入 `xlsx@0.18.5` 等未审查候选。
-- 跑 Node 22（CI 或 `node:22-bookworm-slim` 镜像）的 §2.9 多列基准（1k×107 列 / 5k×57 列 /
-  10k×27 列），记录三次数值：耗时、RSS 增量、xlsx 字节数；`pnpm docker:build` 成功。触发 §0 任一
-  回退条件 → 不合并，转 ExcelJS 回退评审并把结论写进 verification-log（不得把未验证的估算写成事实）。
+- 跑 Node 22（CI 或 `node:22-bookworm-slim` 镜像）的 §2.9 多列/长文本基准（1k×(7+100)、
+  5k×(7+20)、10k×(7+8) 与 10k 近预算长文本），逐例记录实测 payload bytes、三次中位耗时、RSS 增量、
+  xlsx 字节数；`pnpm docker:build` 成功。触发 §0 任一回退条件 → 不合并，转 ExcelJS 回退评审并把结论
+  写进 verification-log（不得把未验证的估算写成事实）。
 - PR 中写明 xlsx 替代候选的**精确版本、复审确认人与日期、来源/CHANGELOG 链接、完整闭包结论**；
   未确认时写“未确认”，不得默认为通过，也不得再引用 4.1.1 旧审查作为当前证据。
 
@@ -1123,7 +1296,8 @@ service 单测（伪端口只返回部分记录）证明。e2e 必须覆盖的�
 合并前独立执行一次 security-reviewer，以 §2.10 十二条逐条核；输出结论、所有 Major/Minor/Notes 及
 修复轮核验。重点证据：真实生成 xlsx 解包断言（无越权内容/无公式节点、`constructor`/`toString`/
 非法 XML 字符回归）、forms 权限与 scope 单测、adapter 只吞 404 单测、HTTP 头与错误 envelope 的
-e2e、行/列/单元格上限用例、依赖/基准记录。**所有 Major 必须
+e2e、行/列/单元格/聚合字节上限用例（含单条近 256KiB、跨块累计超预算、停读后无 audit/xlsx 的断言）、
+多列/长文本/近预算基准记录。**所有 Major 必须
 关闭；security-reviewer 未出 LGTM 不得合并**（RFC §15-9）。
 
 ## 5. 退出标准
@@ -1134,15 +1308,20 @@ e2e、行/列/单元格上限用例、依赖/基准记录。**所有 Major 必�
    `(slotKey,fieldKey)` 身份、快照 label 与 `状态label · 字段label` 表头；无授权记录无动态列、无权
    行空；0 行也生成合法表头 xlsx。
 3. forms 读取只经 presence 端口 → gateway adapter → `FormsService.getViewableRecordsByIds`；批量无
-   N+1；每记录过 `forms:record:view` + slot dataType scope + 实时部门；无权限=空、非 404 故障=失败；
-   不读 definition、不新增 HTTP、不 import forms-contract/内部实现。
+   N+1；**先元数据/授权、后 ≤16 条分块取值，超预算即停且不预取下一块**；每记录过
+   `forms:record:view` + slot dataType scope + 实时部门；无权限=空、非 404 故障=失败；不读 definition、
+   不新增 HTTP、不 import forms-contract/内部实现。
 4. 导出成功审计一条，含 actor、enterprise、scope、base/forms 列集与 rowCount，无单元格值；审计在
    返回文件前 await，失败不发文件。
 5. 行上限在 roster 后、`listActiveRecords`/forms 读取前预检：超过 10,000 以 413 +
    `PRESENCE_EXPORT_ROW_LIMIT_EXCEEDED` 拒绝；动态列超过 100 / 数据区超过 500,000 单元格分别在渲染前
    以 413 + `PRESENCE_EXPORT_COLUMN_LIMIT_EXCEEDED` / `PRESENCE_EXPORT_CELL_LIMIT_EXCEEDED` 拒绝；
-   不截断、不丢列、不写成功审计。真实 xlsx 中所有文本 `type:String` 且危险前导已单引号转义；无
-   `<f>`/宏/外链；响应头与文件名符合 §2.6。
+   **64 MiB 聚合字节预算**覆盖基础行全部文本（含未选列的 `remark`）与已授权 forms values JSON：
+   基础在 `listActiveRecords` 前用 `sumActiveRecordTextBytes` 预检、取行后用 `measureBasePayloadBytes`
+   再校，forms 端口传剩余预算并按块就地累计，超限均 413 `PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED`
+   （details 带 `limit/usedBytes/stage`）。不截断、不丢列、不抽样、不写成功审计、不生成 xlsx/不发部分
+   文件。真实 xlsx 中所有文本 `type:String` 且危险前导已单引号转义；无 `<f>`/宏/外链；响应头与文件名
+   符合 §2.6。
 6. `@work/http-client.download` 落地：鉴权、query、非 2xx envelope、Blob/文件名/类型、401 处理，
    既有请求/SSE 不回归；presence web 入口、列选择 Modal、错误/成功态、下载落盘接通，文案按 §2.8。
 7. 单元、in-memory e2e、PG-gated、web spec 全部通过且**真跑**（无新增 skip；新 e2e 已加入
@@ -1151,7 +1330,8 @@ e2e、行/列/单元格上限用例、依赖/基准记录。**所有 Major 必�
    失败原因/替代检查/须补跑的环境，合并前以 Node 22 CI 的完整运行结果为准。
 8. xlsx 替代候选（当前 4.1.x，≥4.1.18，2026-12-19 latest 4.1.20）经**按当前版本重做的依赖复审**并
    确认、回填精确锁定版本；旧 4.1.1 结论未被沿用；锁文件/供应链核验（audit/licenses/why/frozen
-   install、`archiver-node`/`readdir-glob` 闭包）、Node 22 多列基准与 Docker 结果有记录；回退条件未触发。
+   install、`archiver-node`/`readdir-glob` 闭包）、Node 22 多列/长文本/近预算基准与 Docker 结果有记录；
+   回退条件未触发。
 9. 还原度门禁 A 通过，B 结论与截图归档；无裸控件/硬编码色/emoji 图标。
 10. security-reviewer 独立评审通过且 Major 全关；§2.10 十二条有逐条证据。
 11. §7 文档全部更新；无 DDL/迁移/新权限点；§6 全部保持不变；diff 只含 §3 清单。
@@ -1193,13 +1373,14 @@ e2e、行/列/单元格上限用例、依赖/基准记录。**所有 Major 必�
         未改该索引，后续文档收口时同步为“补充复审 / 候选待重审”。
 2. `docs/module-contract.md`：§5 路由清单加 `GET /api/presence/board/export` 及 query 语义；在 M9-3a 看板
    段后补一段：基础列随 `presence:board:view`，forms 动态列经 forms `forms:record:view` +
-   `presence` data scope 逐记录门，缺权限留空/不生成动态列；无新权限；forms 无新 HTTP 批量路由（服务
-   方法仅宿主适配器消费）。不改旧 by-id 段落。
+   `presence` data scope 逐记录门，缺权限留空/不生成动态列；行/列/单元格与 64 MiB 聚合文本预算及 413
+   错误语义；无新权限；forms 无新 HTTP 批量路由（服务方法仅宿主适配器消费）。不改旧 by-id 段落。
 3. `docs/security-baseline.md`：
    - §5.3（`:222-275`）追加导出授权条款：导出基础列只随 board:view，行范围由服务端 resolveScope 决定；
      forms 填报列**每条**经 forms 记录门（`forms:record:view` + slot dataType scope）；无权限/越权留空；
-     禁止用 board:view 代位 forms 门；不新增权限/数据范围模型。**只在 §5.3 追加 M9-4 段落，不顺手改
-     `:267` 的旧句**（登记为上面的 follow-up）。
+     禁止用 board:view 代位 forms 门；不新增权限/数据范围模型。**导出受 64 MiB 聚合文本预算约束**
+     （base 文本含未选列 `remark`、forms values；先预检/分块就地停读，超限 413、不得返回部分文件）。
+     **只在 §5.3 追加 M9-4 段落，不顺手改 `:267` 的旧句**（登记为上面的 follow-up）。
    - §6（`:277-316`）审计清单加「在位看板导出」，并写明 actor/scope/列集/行数且不记单元格值；§7
      （`:318-338`）加导出文本按字符串写入、公式注入转义、固定响应头/文件名与无敏感内容泄漏的要求。
    - §16 评估结论：未改权限/范围模型、未新增敏感字段或 platform 读端口，因此不新开 ADR/RFC；但本切片
@@ -1211,8 +1392,10 @@ e2e、行/列/单元格上限用例、依赖/基准记录。**所有 Major 必�
    §2 与 `pnpm evidence` 形式要求：标题含日期（≥2026-10-01），有 **Validation/验证** 小节和至少一条
    同行「命令 + 结果」的 bullet（如 ``- `pnpm verify`: pass (exit 0)``）。必须包含：`verify` /
    `verify:full` 的关键计数、e2e 枚举 11→12 与实际 passed（PG 不 skip）的证据、`docker:build`、依赖
-   audit/licenses/why（含 `archiver-node`/`readdir-glob` 闭包）、Node 22 的多列 1k/5k/10k 基准、
-   A 类结果与 B 类截图指针、security-reviewer 结论、xlsx 精确版本/复审确认人与日期；禁止只写“已通过”。
+   audit/licenses/why（含 `archiver-node`/`readdir-glob` 闭包）、Node 22 的多列/长文本/近预算 1k/5k/10k
+   基准与实际 payload bytes；`PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED` 近限用例、分块停读与“无
+   audit/xlsx/部分文件”证据；A 类结果与 B 类截图指针、security-reviewer 结论、xlsx 精确版本/复审确认人
+   与日期；禁止只写“已通过”。
 6. `docs/doc-index.md` §7：在 M9-3b 项（`:260`）后登记本任务包，并一句话写清覆盖范围
    （后端同步导出/可选列/forms 逐条门/审计/前端入口/security-reviewer）。
 7. 保留 `docs/research/xlsx-dependency-evaluation.md` 原 2026-07-10 审查记录，并引用已追加的
