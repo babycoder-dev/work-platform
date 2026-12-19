@@ -401,6 +401,17 @@ describe.skipIf(!runPostgresIntegration)('PostgresFormsRepository integration', 
     await expect(
       repository.findRecordsWithValuesByIds(enterpriseId, [otherEnterpriseRecord.id]),
     ).resolves.toEqual([]);
+
+    // Postgres UUIDs are case-insensitive on input but are returned lowercase; the
+    // service normalizes caller ids so uppercase callers still hit the same record.
+    const uppercaseId = recordIds[0].toUpperCase();
+    await expect(repository.findRecordsByIds(enterpriseId, [uppercaseId])).resolves.toEqual([
+      expect.objectContaining({ id: recordIds[0] }),
+    ]);
+    const uppercaseChunk = await repository.findRecordsWithValuesByIds(enterpriseId, [uppercaseId]);
+    expect(uppercaseChunk).toHaveLength(1);
+    expect(uppercaseChunk[0].id).toBe(recordIds[0]);
+    expect(uppercaseChunk[0].values?.map((value) => value.fieldKey)).toEqual(['first', 'second']);
   });
 });
 

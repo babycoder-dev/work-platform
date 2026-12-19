@@ -837,6 +837,29 @@ describe('presence board export workbook', () => {
     const elapsedMs = Date.now() - startedAt;
     expect(buffer.subarray(0, 2).toString('utf8')).toBe('PK');
     expect(buffer.length).toBeGreaterThan(10_000);
+    const bigEntries = unzipSync(new Uint8Array(buffer));
+    const bigSheetXml = strFromU8(bigEntries['xl/worksheets/sheet1.xml']);
+    expect((bigSheetXml.match(/<row\b/g) ?? []).length).toBe(10_001);
+    const bigRows = readWorkbookRows(buffer);
+    expect(bigRows).toHaveLength(10_001);
+    expect(bigRows[0]).toEqual([
+      '姓名',
+      '工号',
+      '部门',
+      '状态',
+      '开始时间',
+      '结束时间',
+      '备注',
+    ]);
+    expect(bigRows[10_000]).toEqual([
+      '员工9999',
+      'E09999',
+      '研发部',
+      '出差',
+      '2026-12-19T01:00:00.000Z',
+      '2026-12-19T09:00:00.000Z',
+      '第 9999 行备注',
+    ]);
     console.log(
       `[workbook] 10000x7 bytes=${buffer.length} elapsedMs=${elapsedMs} payloadBytes=${measureBasePayloadBytes(rows)}`,
     );

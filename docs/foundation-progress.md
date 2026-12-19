@@ -443,6 +443,9 @@ M8 整段退出；下一步进入 M9 在位状态 v2。照片 / 重字段编辑 
 | [Quality follow-up] `presence.status_records.remark` 登记路径无长度上限                           | Pending | M4 既有；导出 10,000 行 / 64 MiB 上限不能替代登记侧约束，后续单独评估截断/长度上限与迁移兼容。                                                                                                                             |
 | [Export follow-up] 逐 forms 字段选择、导出预设/持久化、模板/异步大导出/附件下载                   | Pending | RFC 的后做项，本切片不做（M9-4 仅基础可读表格 + 全部授权动态列 + 同步下载）。                                                                                                                                              |
 | [Docs follow-up] `docs/research/README.md:42` 的 M9-4 索引摘要仍写「推荐 `write-excel-file@4.1.1`」 | Pending | 2026-12-19 已在研究报告末尾追加补充复审 addendum 并更新任务包；该索引未改，后续文档收口时同步为「补充复审 / 已确认首选库族；精确版本实施前复审锁定为 `write-excel-file@4.1.20`」。 |
+| [UI follow-up] 共享 `@work/ui` Modal 缺 `aria-modal` / `aria-labelledby` / 焦点管理              | Pending | 既有组件问题，M9-4 导出 Modal 继承同一实现；本切片不改共享组件，后续统一在 `@work/ui` 补无障碍属性与焦点回填/圈禁。                                                                                                         |
+| [Export follow-up] 同步导出无并发 / 限流闸                                                         | Pending | 单次请求先受 64 MiB 聚合文本预算约束；并发导出（同一进程多请求同时物化 / 渲染）尚无限流或信号量，后续评估按用户/租户的限流与并发闸。                                                                                           |
+| [Export follow-up] 预检与 `listActiveRecords` 非同一事务快照（TOCTOU）                             | Pending | `sumActiveRecordTextBytes` 预检与 `listActiveRecords` 是两条同过滤条件的独立查询；极端并发写入下预检可能瞬时低估，但取行后的 `measureBasePayloadBytes` 仍会 413 且不生成 xlsx / 成功审计（当前可接受残余）。后续评估一致性快照读。 |
 
 ## 8. M4 在位管理 MVP
 

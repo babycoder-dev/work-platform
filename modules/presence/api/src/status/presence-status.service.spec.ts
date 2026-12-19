@@ -1021,6 +1021,42 @@ describe('PresenceStatusService', () => {
       expect(repository.listActiveRecords.mock.calls[1][0]).not.toHaveProperty('departmentIds');
     });
 
+    it('writes a header-only xlsx and exactly one audit record for an empty roster export', async () => {
+      employeeLookup.listEmployeesByScope.mockResolvedValue([]);
+      scopeService.resolveScope.mockResolvedValue(companyScope());
+
+      const { buffer } = await service.exportBoard(
+        currentUser(),
+        exportOptions({ includeFormFields: true }),
+        { traceId: 'trace-zero', ip: '203.0.113.11', userAgent: 'vitest-agent' },
+      );
+
+      expect(buffer.subarray(0, 2).toString('utf8')).toBe('PK');
+      expect(readWorkbookRows(buffer)).toEqual([
+        ['姓名', '工号', '部门', '状态', '开始时间', '结束时间', '备注'],
+      ]);
+      expect(repository.listActiveRecords).not.toHaveBeenCalled();
+      expect(repository.sumActiveRecordTextBytes).not.toHaveBeenCalled();
+      expect(formsLink.getStatusFormRecords).not.toHaveBeenCalled();
+      expect(auditService.record).toHaveBeenCalledTimes(1);
+      expect(auditService.record).toHaveBeenCalledWith({
+        actorUserId: 'user-001',
+        actorAccount: 'alice',
+        action: 'presence.board.export',
+        resourceType: 'presence.board',
+        traceId: 'trace-zero',
+        ip: '203.0.113.11',
+        userAgent: 'vitest-agent',
+        result: 'success',
+        metadata: {
+          enterpriseId: 'enterprise-001',
+          scope: { kind: 'company', departmentIds: [], degradedFromCustom: false },
+          columns: { base: allColumns, forms: [] },
+          rowCount: 0,
+        },
+      });
+    });
+
     it('rejects more than 10,000 roster rows before loading active records or forms', async () => {
       const roster = Array.from({ length: PRESENCE_EXPORT_MAX_ROWS + 1 }, (_, index) =>
         employee({ id: `user-${index}`, employeeNo: `E${index}`, name: `Name ${index}` }),

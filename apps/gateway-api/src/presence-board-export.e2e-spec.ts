@@ -1,12 +1,17 @@
-import type { INestApplication } from '@nestjs/common';
+import { PayloadTooLargeException, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { configurePlatformHttp } from '@work/nest-common';
+import {
+  PLATFORM_AUDIT_SERVICE,
+  type PlatformAuditPort,
+} from '@work/platform-contract';
+import { PRESENCE_FORMS_LINK, type PresenceFormsLinkPort } from '@work/presence-api';
 import { strFromU8, unzipSync } from 'fflate';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { GatewayModule } from './gateway.module';
 
 const testUserPassword = ['M9', 'Export', '123', '!'].join('');
@@ -395,6 +400,53 @@ describe('presence board Excel export', () => {
       expect(typeof response.body.message, label).toBe('string');
       expect(response.body.message.length, label).toBeGreaterThan(0);
       expect(JSON.stringify(response.body), label).not.toContain('SECRET_D1');
+    }
+  });
+
+  it('returns a JSON error envelope with no xlsx headers or success audit when the service fails with 413 or 500', async () => {
+    const formsLink = app.get<PresenceFormsLinkPort>(PRESENCE_FORMS_LINK);
+    const auditService = app.get<PlatformAuditPort>(PLATFORM_AUDIT_SERVICE);
+    const formsSpy = vi.spyOn(formsLink, 'getStatusFormRecords');
+    const auditSpy = vi.spyOn(auditService, 'record');
+
+    try {
+      formsSpy.mockRejectedValueOnce(
+        new PayloadTooLargeException('导出数据超过 67108864 字节上限'),
+      );
+      const tooLarge = await exportRequest(departmentExportManager.token, {
+        columns: BASE_COLUMNS.join(','),
+        includeFormFields: 'true',
+      }).expect(413);
+      expect(tooLarge.headers['content-type']).toContain('application/json');
+      expect(tooLarge.headers['content-type']).not.toContain(XLSX_MIME);
+      expect(tooLarge.headers['content-disposition']).toBeUndefined();
+      expect(Buffer.isBuffer(tooLarge.body)).toBe(false);
+      expect(tooLarge.body).toMatchObject({
+        success: false,
+        code: 'HTTP_413',
+        traceId: expect.any(String),
+      });
+      expect(JSON.stringify(tooLarge.body)).not.toContain('SECRET_D1');
+      expect(auditSpy).not.toHaveBeenCalled();
+
+      formsSpy.mockRejectedValueOnce(new Error('forced forms storage failure'));
+      const failed = await exportRequest(departmentExportManager.token, {
+        columns: BASE_COLUMNS.join(','),
+        includeFormFields: 'true',
+      }).expect(500);
+      expect(failed.headers['content-type']).toContain('application/json');
+      expect(failed.headers['content-type']).not.toContain(XLSX_MIME);
+      expect(failed.headers['content-disposition']).toBeUndefined();
+      expect(failed.body).toMatchObject({
+        success: false,
+        code: 'COMMON_INTERNAL_ERROR',
+        traceId: expect.any(String),
+      });
+      expect(JSON.stringify(failed.body)).not.toContain('SECRET_D1');
+      expect(auditSpy).not.toHaveBeenCalled();
+    } finally {
+      formsSpy.mockRestore();
+      auditSpy.mockRestore();
     }
   });
 

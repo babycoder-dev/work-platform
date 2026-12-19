@@ -1,4 +1,4 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { FormsService } from '@work/forms-api';
 import type { CurrentUserDto } from '@work/platform-contract';
 import type {
@@ -7,6 +7,8 @@ import type {
   PresenceFormsLinkReadOptions,
   PresenceFormsLinkReadResult,
 } from '@work/presence-api';
+
+const FORMS_RECORD_VIEW_PERMISSION = 'forms:record:view';
 
 @Injectable()
 export class GatewayPresenceFormsLink implements PresenceFormsLinkPort {
@@ -37,21 +39,24 @@ export class GatewayPresenceFormsLink implements PresenceFormsLinkPort {
     recordIds: string[],
     options: PresenceFormsLinkReadOptions,
   ): Promise<PresenceFormsLinkReadResult> {
-    let result: Awaited<ReturnType<FormsService['getViewableRecordsByIds']>>;
-    try {
-      result = await this.formsService.getViewableRecordsByIds(
-        this.toActor(currentUser),
-        currentUser,
-        recordIds,
-        { maxPayloadBytes: options.maxPayloadBytes },
-      );
-    } catch (error) {
-      if (error instanceof NotFoundException) {
-        // Without forms:record:view the caller still gets the base export only.
-        return { records: [], usedBytes: 0, budgetExceeded: false };
-      }
-      throw error;
+    // Only a missing forms:record:view permission means "base columns only".
+    // The forms service still enforces the same gate; checking here before the
+    // call keeps all other errors (including non-permission 404s from storage)
+    // on the fail-closed path instead of swallowing them as an empty result.
+    if (
+      !currentUser.permissions.some(
+        (permission) => permission.code === FORMS_RECORD_VIEW_PERMISSION,
+      )
+    ) {
+      return { records: [], usedBytes: 0, budgetExceeded: false };
     }
+
+    const result = await this.formsService.getViewableRecordsByIds(
+      this.toActor(currentUser),
+      currentUser,
+      recordIds,
+      { maxPayloadBytes: options.maxPayloadBytes },
+    );
 
     const records = result.records
       .filter(

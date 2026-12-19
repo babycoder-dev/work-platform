@@ -188,12 +188,26 @@ describe('GatewayPresenceFormsLink', () => {
     ).resolves.toEqual({ records: [], usedBytes: 123, budgetExceeded: true });
   });
 
-  it('maps a forms NotFoundException to an empty result (missing forms:record:view)', async () => {
-    const { adapter } = createAdapter(undefined, new NotFoundException('表单资源不存在'));
+  it('returns an empty result without calling forms when currentUser lacks forms:record:view', async () => {
+    const { adapter, getViewableRecordsByIds } = createAdapter(undefined);
+    const boardOnly = {
+      ...currentUser(),
+      permissions: [{ code: 'presence:board:view', name: '查看在位看板', moduleName: 'presence' }],
+    };
+
+    await expect(
+      adapter.getStatusFormRecords(boardOnly, ['record-001'], { maxPayloadBytes: 100 }),
+    ).resolves.toEqual({ records: [], usedBytes: 0, budgetExceeded: false });
+    expect(getViewableRecordsByIds).not.toHaveBeenCalled();
+  });
+
+  it('propagates a NotFoundException for a permissioned currentUser instead of swallowing it', async () => {
+    const notFound = new NotFoundException('表单记录不存在');
+    const { adapter } = createAdapter(undefined, notFound);
 
     await expect(
       adapter.getStatusFormRecords(currentUser(), ['record-001'], { maxPayloadBytes: 100 }),
-    ).resolves.toEqual({ records: [], usedBytes: 0, budgetExceeded: false });
+    ).rejects.toBe(notFound);
   });
 
   it('propagates non-404 forms failures unchanged', async () => {

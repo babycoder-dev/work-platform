@@ -403,7 +403,17 @@ export class FormsService {
     requirePermission(actor, formsPermissions.recordView);
 
     const maxPayloadBytes = normalizeMaxPayloadBytes(options.maxPayloadBytes);
-    const ids = [...new Set(recordIds)].filter((id) => UUID_PATTERN.test(id));
+    const ids: string[] = [];
+    const seenIds = new Set<string>();
+    for (const recordId of recordIds) {
+      if (!UUID_PATTERN.test(recordId)) continue;
+      // Postgres returns UUIDs in lowercase; normalize before dedupe/lookup so a
+      // valid uppercase caller id cannot silently miss the canonical record.
+      const normalizedId = recordId.toLowerCase();
+      if (seenIds.has(normalizedId)) continue;
+      seenIds.add(normalizedId);
+      ids.push(normalizedId);
+    }
     if (ids.length === 0) {
       return { records: [], usedBytes: 0, budgetExceeded: false };
     }

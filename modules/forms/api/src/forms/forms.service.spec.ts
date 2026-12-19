@@ -871,6 +871,7 @@ describe('FormsService', () => {
     }
 
     async function seedRecord(input: {
+      id?: string;
       slotKey: string;
       subjectId: string;
       values?: SeedValue[];
@@ -889,6 +890,7 @@ describe('FormsService', () => {
         });
       }
       const record = await formsRepository.createRecord({
+        id: input.id,
         enterpriseId,
         definitionId: definition.id,
         slotKey,
@@ -966,6 +968,39 @@ describe('FormsService', () => {
         }),
       ).resolves.toEqual({ records: [], usedBytes: 0, budgetExceeded: false });
       expect(metadataSpy).not.toHaveBeenCalled();
+    });
+
+    it('normalizes uppercase UUID record ids before dedupe and lookup', async () => {
+      const recordId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+      await expect(
+        seedRecord({
+          id: recordId,
+          slotKey: 'presence.status.leave',
+          subjectId: 'employee-1',
+          values: [{ fieldKey: 'note', value: 'uppercase-id' }],
+        }),
+      ).resolves.toBe(recordId);
+      useEmployees([{ id: 'employee-1', departmentId: 'dept-1' }]);
+      vi.mocked(scopeService.matchesScope).mockReturnValue(true);
+      const metadataSpy = vi.spyOn(formsRepository, 'findRecordsByIds');
+      const chunkSpy = vi.spyOn(formsRepository, 'findRecordsWithValuesByIds');
+
+      const result = await service.getViewableRecordsByIds(
+        actor(),
+        currentUser(),
+        [recordId.toUpperCase(), recordId],
+        { maxPayloadBytes: 10_000 },
+      );
+
+      expect(result.records.map((record) => record.id)).toEqual([recordId]);
+      expect(result.records[0].values).toEqual([
+        expect.objectContaining({ fieldKey: 'note', value: 'uppercase-id' }),
+      ]);
+      expect(result.budgetExceeded).toBe(false);
+      expect(metadataSpy).toHaveBeenCalledTimes(1);
+      expect(metadataSpy).toHaveBeenCalledWith('ent-default', [recordId]);
+      expect(chunkSpy).toHaveBeenCalledTimes(1);
+      expect(chunkSpy).toHaveBeenCalledWith('ent-default', [recordId]);
     });
 
     it('filters missing, cross-enterprise, unknown-slot, subject-type, and out-of-scope records per data type', async () => {
