@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { configurePlatformHttp } from '@work/nest-common';
+import { strFromU8, unzipSync } from 'fflate';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -207,6 +208,53 @@ describe.skipIf(!runE2E)('Presence API e2e', () => {
     ]);
   });
 
+  it('exports the self-scoped board as a real xlsx through postgres repositories', async () => {
+    const account = `presence-export-${suffix}`;
+    const employeeNo = `PE${suffix}`;
+    const exportToken = await createUserWithRole({
+      roleCode: account,
+      account,
+      employeeNo,
+      permissionCodes: ['presence:status:create', 'presence:board:view'],
+      dataScope: 'self',
+    });
+    await request(app.getHttpServer())
+      .post('/api/presence/status-records')
+      .set('Authorization', `Bearer ${exportToken}`)
+      .send({
+        status: 'business_trip',
+        startAt: new Date(Date.now() - 60_000).toISOString(),
+        remark: `presence export e2e ${suffix}`,
+      })
+      .expect(201);
+
+    const response = await request(app.getHttpServer())
+      .get('/api/presence/board/export')
+      .query({ columns: 'employeeNo,statusLabel', includeFormFields: 'false' })
+      .set('Authorization', `Bearer ${exportToken}`)
+      .buffer(true)
+      .parse(binaryParser)
+      .expect(200);
+
+    const body: Buffer = response.body;
+    expect(Buffer.isBuffer(body)).toBe(true);
+    expect(body.subarray(0, 2).toString('utf8')).toBe('PK');
+    expect(response.headers['content-type']).toBe(
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    expect(response.headers['content-disposition']).toMatch(
+      /attachment; filename="presence-board-\d{4}-\d{2}-\d{2}\.xlsx"/,
+    );
+    expect(response.headers['content-disposition']).toMatch(/filename\*=UTF-8''/);
+
+    const entries = unzipSync(new Uint8Array(body));
+    const sharedXml = strFromU8(entries['xl/sharedStrings.xml']);
+    expect(sharedXml).toContain(employeeNo);
+    expect(sharedXml).toContain('出差');
+    expect(sharedXml).toContain('工号');
+    expect(sharedXml).toContain('状态');
+  });
+
   async function createUserWithRole(input: {
     roleCode: string;
     account: string;
@@ -318,3 +366,13 @@ describe.skipIf(!runE2E)('Presence API e2e', () => {
     await pool.query('DELETE FROM platform.departments WHERE code LIKE $1', [`PDP%${suffix}`]);
   }
 });
+
+function binaryParser(
+  response: request.Response,
+  callback: (error: Error | null, body: Buffer) => void,
+): void {
+  const chunks: Buffer[] = [];
+  response.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+  response.on('end', () => callback(null, Buffer.concat(chunks)));
+  response.on('error', (error: Error) => callback(error, Buffer.alloc(0)));
+}

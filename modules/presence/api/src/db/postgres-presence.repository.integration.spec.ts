@@ -8,6 +8,13 @@ import type { PresenceRepositoryActorContext } from './presence.repository';
 
 const runPostgresIntegration = process.env.RUN_POSTGRES_INTEGRATION === 'true';
 
+function textBytes(record: object): number {
+  return Object.values(record).reduce(
+    (total, value) => total + (typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0),
+    0,
+  );
+}
+
 describe.skipIf(!runPostgresIntegration)('PostgresPresenceRepository integration', () => {
   let pool: Pool;
   let repository: PostgresPresenceRepository;
@@ -340,6 +347,126 @@ describe.skipIf(!runPostgresIntegration)('PostgresPresenceRepository integration
 
     expect(withForm.formRecordId).toBe(formRecordId);
     expect(withoutForm.formRecordId).toBeUndefined();
+  });
+
+  it('aggregates active record text bytes with the same filters as listActiveRecords, including multibyte remarks', async () => {
+    const aggregateEnterpriseId = randomUUID();
+    const otherEnterprise = randomUUID();
+    const userA = randomUUID();
+    const userB = randomUUID();
+    const deptA = randomUUID();
+    const deptB = randomUUID();
+    const aggregateActor = (
+      userId: string,
+      departmentId: string,
+      employeeNo: string,
+      enterpriseId = aggregateEnterpriseId,
+    ) =>
+      actor({
+        enterpriseId,
+        userId,
+        employeeNo,
+        userName: `聚合-${employeeNo}`,
+        departmentId,
+        departmentName: departmentId === deptA ? '研发部' : '产品部',
+      });
+
+    try {
+      const activeA = await repository.createRecord(
+        {
+          status: 'business_trip',
+          startAt: '2026-10-01T08:00:00.000Z',
+          endAt: '2026-10-01T18:00:00.000Z',
+          remark: '客户拜访🙂',
+        },
+        aggregateActor(userA, deptA, 'AGG1'),
+        { formRecordId: randomUUID() },
+      );
+      const activeB = await repository.createRecord(
+        {
+          status: 'leave',
+          startAt: '2026-10-01T08:00:00.000Z',
+          endAt: '2026-10-01T18:00:00.000Z',
+          remark: '其他同事的中文备注',
+        },
+        aggregateActor(userB, deptB, 'AGG2'),
+      );
+      const cancelled = await repository.createRecord(
+        {
+          status: 'out',
+          startAt: '2026-10-01T08:00:00.000Z',
+          endAt: '2026-10-01T18:00:00.000Z',
+          remark: '已取消的记录不应计入'.repeat(20),
+        },
+        aggregateActor(userA, deptA, 'AGG3'),
+      );
+      await repository.cancelRecord({
+        recordId: cancelled.id,
+        actorUserId: userA,
+        cancelledAt: '2026-10-01T09:00:00.000Z',
+      });
+      await repository.createRecord(
+        {
+          status: 'business_trip',
+          startAt: '2026-10-02T08:00:00.000Z',
+          endAt: '2026-10-02T18:00:00.000Z',
+          remark: '时段之外不应计入',
+        },
+        aggregateActor(userA, deptA, 'AGG4'),
+      );
+      const other = await repository.createRecord(
+        {
+          status: 'business_trip',
+          startAt: '2026-10-01T08:00:00.000Z',
+          endAt: '2026-10-01T18:00:00.000Z',
+          remark: '其他企业的记录',
+        },
+        aggregateActor(randomUUID(), randomUUID(), 'AGG5', otherEnterprise),
+      );
+
+      const userQuery = {
+        enterpriseId: aggregateEnterpriseId,
+        at: '2026-10-01T12:00:00.000Z',
+        userIds: [userA],
+      };
+      const listedForUser = await repository.listActiveRecords(userQuery);
+      expect(listedForUser.map((record) => record.id)).toEqual([activeA.id]);
+      const expectedForUser = textBytes(listedForUser[0]);
+      expect(expectedForUser).toBeGreaterThan(
+        Buffer.byteLength('客户拜访🙂', 'utf8') + Buffer.byteLength(activeA.remark ?? '', 'utf8'),
+      );
+      await expect(repository.sumActiveRecordTextBytes(userQuery)).resolves.toBe(expectedForUser);
+
+      const allQuery = {
+        enterpriseId: aggregateEnterpriseId,
+        at: '2026-10-01T12:00:00.000Z',
+      };
+      const allActive = await repository.listActiveRecords(allQuery);
+      expect(allActive.map((record) => record.id).sort()).toEqual(
+        [activeA.id, activeB.id].sort(),
+      );
+      await expect(repository.sumActiveRecordTextBytes(allQuery)).resolves.toBe(
+        allActive.reduce((total, record) => total + textBytes(record), 0),
+      );
+
+      await expect(
+        repository.sumActiveRecordTextBytes({
+          enterpriseId: aggregateEnterpriseId,
+          at: '2026-10-01T12:00:00.000Z',
+          userIds: [randomUUID()],
+        }),
+      ).resolves.toBe(0);
+      await expect(
+        repository.sumActiveRecordTextBytes({
+          enterpriseId: otherEnterprise,
+          at: '2026-10-01T12:00:00.000Z',
+        }),
+      ).resolves.toBe(textBytes(other));
+    } finally {
+      await pool.query('DELETE FROM presence.status_records WHERE enterprise_id = ANY($1::uuid[])', [
+        [aggregateEnterpriseId, otherEnterprise],
+      ]);
+    }
   });
 
   it('ensures presets idempotently and moves the unique active default in one transaction', async () => {

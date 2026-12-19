@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type { EventBus } from '@work/event-bus';
+import { ApiError } from '@work/errors';
 import type {
   CurrentUserDto,
   PlatformAuditPort,
@@ -13,11 +14,26 @@ import type {
   PlatformEmployeeLookupPort,
   PlatformScopePort,
 } from '@work/platform-contract';
-import type { PresenceStatusRecordDto } from '@work/presence-contract';
-import { presenceEvents, presencePermissions } from '@work/presence-contract';
+import type {
+  PresenceBoardExportOptions,
+  PresenceStatusRecordDto,
+} from '@work/presence-contract';
+import {
+  PRESENCE_EXPORT_BASE_COLUMNS,
+  PRESENCE_EXPORT_MAX_PAYLOAD_BYTES,
+  PRESENCE_EXPORT_MAX_ROWS,
+  presenceEvents,
+  presencePermissions,
+} from '@work/presence-contract';
+import { strFromU8, unzipSync } from 'fflate';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PresenceRepository } from '../db/presence.repository';
-import type { PresenceFormsLinkPort } from '../forms-link/presence-forms-link.port';
+import type {
+  PresenceFormsLinkPort,
+  PresenceFormsLinkRecordView,
+  PresenceFormsLinkValueView,
+} from '../forms-link/presence-forms-link.port';
+import { measureBasePayloadBytes } from './presence-board-export.workbook';
 import { PresenceStatusService } from './presence-status.service';
 
 describe('PresenceStatusService', () => {
@@ -60,6 +76,11 @@ describe('PresenceStatusService', () => {
     };
     formsLink = {
       createStatusFormRecord: vi.fn().mockResolvedValue({ recordId: 'form-record-001' }),
+      getStatusFormRecords: vi.fn().mockResolvedValue({
+        records: [],
+        usedBytes: 0,
+        budgetExceeded: false,
+      }),
     };
     service = new PresenceStatusService(
       repository,
@@ -889,6 +910,574 @@ describe('PresenceStatusService', () => {
     expect(scopeService.matchesScope).not.toHaveBeenCalled();
     expect(repository.listActiveRecords).not.toHaveBeenCalled();
   });
+
+  describe('exportBoard', () => {
+    const allColumns = [...PRESENCE_EXPORT_BASE_COLUMNS];
+    const payloadLimit = PRESENCE_EXPORT_MAX_PAYLOAD_BYTES;
+
+    function companyScope() {
+      return {
+        kind: 'company' as const,
+        userId: 'user-001',
+        enterpriseId: 'enterprise-001',
+        departmentIds: [],
+        degradedFromCustom: false,
+      };
+    }
+
+    function exportOptions(overrides: Partial<PresenceBoardExportOptions> = {}) {
+      return { columns: allColumns, includeFormFields: false, ...overrides };
+    }
+
+    function formValue(overrides: Partial<PresenceFormsLinkValueView> = {}) {
+      return {
+        fieldKey: 'destination',
+        label: '目的地',
+        fieldType: 'text',
+        value: '上海',
+        sortOrder: 1,
+        ...overrides,
+      };
+    }
+
+    function formRecord(
+      recordId: string,
+      values: PresenceFormsLinkValueView[],
+      overrides: Partial<PresenceFormsLinkRecordView> = {},
+    ): PresenceFormsLinkRecordView {
+      return {
+        recordId,
+        slotKey: 'presence.status.business_trip',
+        subjectId: 'user-001',
+        values,
+        ...overrides,
+      };
+    }
+
+    async function exportError() {
+      return service.exportBoard(currentUser(), exportOptions(), {}).catch((error: unknown) => error);
+    }
+
+    it('reuses the getBoard roster/scope/records pipeline and writes rows in the same order', async () => {
+      const roster = [
+        employee({ id: 'user-001', employeeNo: 'E001', name: 'Alice' }),
+        employee({ id: 'user-002', employeeNo: 'E002', name: 'Bob' }),
+        employee({ id: 'user-003', employeeNo: 'E003', name: 'Carol' }),
+      ];
+      employeeLookup.listEmployeesByScope.mockResolvedValue(roster);
+      repository.listStatusTypes.mockResolvedValue(statusTypes());
+      repository.listActiveRecords.mockResolvedValue([
+        createRecord({
+          id: 'record-002',
+          userId: 'user-002',
+          employeeNo: 'E002',
+          userName: 'Bob',
+          remark: '客户拜访',
+        }),
+      ]);
+      scopeService.resolveScope.mockResolvedValue(companyScope());
+
+      const board = await service.getBoard(currentUser());
+      const { buffer } = await service.exportBoard(currentUser(), exportOptions(), {
+        traceId: 'trace-export',
+      });
+
+      expect(buffer.subarray(0, 2).toString('utf8')).toBe('PK');
+      const rows = readWorkbookRows(buffer);
+      expect(rows[0]).toEqual(['姓名', '工号', '部门', '状态', '开始时间', '结束时间', '备注']);
+      expect(rows.slice(1).map((row) => row[0])).toEqual(['Alice', 'Bob', 'Carol']);
+      expect(rows.slice(1).map((row) => row[1])).toEqual(['E001', 'E002', 'E003']);
+      expect(rows[1].slice(0, 7)).toEqual([
+        'Alice',
+        'E001',
+        'Operations',
+        '在岗',
+        '',
+        '',
+        '',
+      ]);
+      expect(rows[2].slice(0, 7)).toEqual([
+        'Bob',
+        'E002',
+        'Operations',
+        '出差',
+        '2026-05-25T01:00:00.000Z',
+        '2026-05-25T09:00:00.000Z',
+        '客户拜访',
+      ]);
+      expect(rows.slice(1).map((row) => row[0])).toEqual(board.items.map((item) => item.userName));
+
+      expect(scopeService.resolveScope).toHaveBeenCalledTimes(2);
+      expect(scopeService.resolveScope).toHaveBeenCalledWith(currentUser(), 'presence');
+      expect(employeeLookup.listEmployeesByScope).toHaveBeenCalledTimes(2);
+      expect(repository.listActiveRecords).toHaveBeenCalledTimes(2);
+      expect(repository.listActiveRecords).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          enterpriseId: 'enterprise-001',
+          userIds: ['user-001', 'user-002', 'user-003'],
+        }),
+      );
+      expect(repository.listActiveRecords.mock.calls[1][0]).not.toHaveProperty('departmentIds');
+    });
+
+    it('rejects more than 10,000 roster rows before loading active records or forms', async () => {
+      const roster = Array.from({ length: PRESENCE_EXPORT_MAX_ROWS + 1 }, (_, index) =>
+        employee({ id: `user-${index}`, employeeNo: `E${index}`, name: `Name ${index}` }),
+      );
+      employeeLookup.listEmployeesByScope.mockResolvedValue(roster);
+      scopeService.resolveScope.mockResolvedValue(companyScope());
+
+      const error = await exportError();
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toMatchObject({
+        code: 'PRESENCE_EXPORT_ROW_LIMIT_EXCEEDED',
+        status: 413,
+        details: { limit: 10000 },
+      });
+      expect(repository.listActiveRecords).not.toHaveBeenCalled();
+      expect(repository.sumActiveRecordTextBytes).not.toHaveBeenCalled();
+      expect(formsLink.getStatusFormRecords).not.toHaveBeenCalled();
+      expect(auditService.record).not.toHaveBeenCalled();
+
+      repository.listActiveRecords.mockResolvedValue([]);
+      const board = await service.getBoard(currentUser());
+      expect(board.items).toHaveLength(PRESENCE_EXPORT_MAX_ROWS + 1);
+
+      employeeLookup.listEmployeesByScope.mockResolvedValue(roster.slice(0, PRESENCE_EXPORT_MAX_ROWS));
+      const result = await service.exportBoard(
+        currentUser(),
+        exportOptions({ columns: ['userName'] }),
+        {},
+      );
+      expect(result.buffer.subarray(0, 2).toString('utf8')).toBe('PK');
+    });
+
+    it('rejects an oversized base payload via sumActiveRecordTextBytes before loading active records', async () => {
+      const roster = [
+        employee({ id: 'user-001', employeeNo: 'E001', name: 'Alice' }),
+        employee({ id: 'user-002', employeeNo: 'E002', name: 'Bob' }),
+      ];
+      employeeLookup.listEmployeesByScope.mockResolvedValue(roster);
+      scopeService.resolveScope.mockResolvedValue(companyScope());
+      repository.sumActiveRecordTextBytes.mockResolvedValue(payloadLimit);
+      const rosterBytes = roster.reduce((total, item) => total + rosterTextBytes(item), 0);
+
+      const error = await exportError();
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toMatchObject({
+        code: 'PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED',
+        status: 413,
+        details: { limit: payloadLimit, usedBytes: rosterBytes + payloadLimit, stage: 'base' },
+      });
+      expect(repository.sumActiveRecordTextBytes).toHaveBeenCalledWith({
+        enterpriseId: 'enterprise-001',
+        at: expect.any(String),
+        userIds: ['user-001', 'user-002'],
+      });
+      expect(repository.listActiveRecords).not.toHaveBeenCalled();
+      expect(formsLink.getStatusFormRecords).not.toHaveBeenCalled();
+      expect(auditService.record).not.toHaveBeenCalled();
+    });
+
+    it('does not run the export byte precheck for getBoard', async () => {
+      employeeLookup.listEmployeesByScope.mockResolvedValue([employee({ id: 'user-001' })]);
+      scopeService.resolveScope.mockResolvedValue(companyScope());
+      repository.listActiveRecords.mockResolvedValue([]);
+
+      await expect(service.getBoard(currentUser())).resolves.toEqual({
+        items: [expect.objectContaining({ isDefault: true })],
+      });
+      expect(repository.sumActiveRecordTextBytes).not.toHaveBeenCalled();
+    });
+
+    it('re-checks the materialized base payload before forms, rendering, and audit even when forms are disabled', async () => {
+      const hugeRemark = 'x'.repeat(payloadLimit);
+      employeeLookup.listEmployeesByScope.mockResolvedValue([employee({ id: 'user-001' })]);
+      scopeService.resolveScope.mockResolvedValue(companyScope());
+      repository.listStatusTypes.mockResolvedValue(statusTypes());
+      repository.listActiveRecords.mockResolvedValue([
+        createRecord({ userId: 'user-001', remark: hugeRemark }),
+      ]);
+
+      const error = await service.exportBoard(
+        currentUser(),
+        exportOptions({ columns: ['userName'], includeFormFields: false }),
+        {},
+      ).catch((reason: unknown) => reason);
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toMatchObject({
+        code: 'PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED',
+        status: 413,
+        details: { limit: payloadLimit, stage: 'base' },
+      });
+      expect((error as ApiError).details).toMatchObject({
+        usedBytes: expect.any(Number),
+      });
+      expect(((error as ApiError).details as { usedBytes: number }).usedBytes).toBeGreaterThan(
+        payloadLimit,
+      );
+      expect(formsLink.getStatusFormRecords).not.toHaveBeenCalled();
+      expect(auditService.record).not.toHaveBeenCalled();
+    });
+
+    it('rejects 101 dynamic columns before rendering and allows exactly 100', async () => {
+      employeeLookup.listEmployeesByScope.mockResolvedValue([employee({ id: 'user-001' })]);
+      scopeService.resolveScope.mockResolvedValue(companyScope());
+      repository.listStatusTypes.mockResolvedValue(statusTypes());
+      repository.listActiveRecords.mockResolvedValue([
+        createRecord({ userId: 'user-001', formRecordId: 'form-001' }),
+      ]);
+      const makeValues = (count: number) =>
+        Array.from({ length: count }, (_, index) =>
+          formValue({ fieldKey: `field_${index}`, label: `字段${index}`, sortOrder: index + 1 }),
+        );
+      vi.mocked(formsLink.getStatusFormRecords).mockResolvedValue({
+        records: [formRecord('form-001', makeValues(101))],
+        usedBytes: 10,
+        budgetExceeded: false,
+      });
+
+      const error = await service
+        .exportBoard(currentUser(), exportOptions({ includeFormFields: true }), {})
+        .catch((reason: unknown) => reason);
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toMatchObject({
+        code: 'PRESENCE_EXPORT_COLUMN_LIMIT_EXCEEDED',
+        status: 413,
+        details: { limit: 100 },
+      });
+      expect(auditService.record).not.toHaveBeenCalled();
+
+      vi.mocked(formsLink.getStatusFormRecords).mockResolvedValue({
+        records: [formRecord('form-001', makeValues(100))],
+        usedBytes: 10,
+        budgetExceeded: false,
+      });
+      const allowed = await service.exportBoard(
+        currentUser(),
+        exportOptions({ includeFormFields: true }),
+        {},
+      );
+      expect(allowed.buffer.subarray(0, 2).toString('utf8')).toBe('PK');
+      expect(auditService.record).toHaveBeenCalledTimes(1);
+      expect(
+        (auditService.record.mock.calls[0][0] as { metadata: { columns: { forms: unknown[] } } })
+          .metadata.columns.forms,
+      ).toHaveLength(100);
+    });
+
+    it('rejects more than 500,000 data cells before rendering', async () => {
+      const roster = Array.from({ length: 10_000 }, (_, index) =>
+        employee({ id: `user-${index}`, employeeNo: `E${index}`, name: `N${index}` }),
+      );
+      employeeLookup.listEmployeesByScope.mockResolvedValue(roster);
+      scopeService.resolveScope.mockResolvedValue(companyScope());
+      repository.listStatusTypes.mockResolvedValue(statusTypes());
+      repository.listActiveRecords.mockResolvedValue([
+        createRecord({ userId: 'user-0', formRecordId: 'form-001' }),
+      ]);
+      vi.mocked(formsLink.getStatusFormRecords).mockResolvedValue({
+        records: [
+          formRecord(
+            'form-001',
+            Array.from({ length: 44 }, (_, index) =>
+              formValue({ fieldKey: `field_${index}`, label: `字段${index}`, sortOrder: index + 1 }),
+            ),
+            { subjectId: 'user-0' },
+          ),
+        ],
+        usedBytes: 10,
+        budgetExceeded: false,
+      });
+
+      const error = await service
+        .exportBoard(currentUser(), exportOptions({ includeFormFields: true }), {})
+        .catch((reason: unknown) => reason);
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toMatchObject({
+        code: 'PRESENCE_EXPORT_CELL_LIMIT_EXCEEDED',
+        status: 413,
+        details: { limit: 500_000 },
+      });
+      expect(auditService.record).not.toHaveBeenCalled();
+    });
+
+    it('passes the remaining payload budget to the forms port and maps budgetExceeded or overflow to 413', async () => {
+      employeeLookup.listEmployeesByScope.mockResolvedValue([employee({ id: 'user-001' })]);
+      scopeService.resolveScope.mockResolvedValue(companyScope());
+      repository.listStatusTypes.mockResolvedValue(statusTypes());
+      repository.listActiveRecords.mockResolvedValue([
+        createRecord({ userId: 'user-001', formRecordId: 'form-001' }),
+      ]);
+      const board = await service.getBoard(currentUser());
+      const baseUsedBytes = measureBasePayloadBytes(board.items);
+      const remaining = payloadLimit - baseUsedBytes;
+
+      vi.mocked(formsLink.getStatusFormRecords).mockResolvedValue({
+        records: [formRecord('form-001', [formValue()])],
+        usedBytes: 10,
+        budgetExceeded: true,
+      });
+      const budgetError = await service
+        .exportBoard(currentUser(), exportOptions({ includeFormFields: true }), {})
+        .catch((reason: unknown) => reason);
+      expect(formsLink.getStatusFormRecords).toHaveBeenCalledWith(currentUser(), ['form-001'], {
+        maxPayloadBytes: remaining,
+      });
+      expect(budgetError).toMatchObject({
+        code: 'PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED',
+        status: 413,
+        details: { limit: payloadLimit, usedBytes: baseUsedBytes + 10, stage: 'forms' },
+      });
+      expect(auditService.record).not.toHaveBeenCalled();
+
+      vi.mocked(formsLink.getStatusFormRecords).mockResolvedValue({
+        records: [],
+        usedBytes: remaining + 1,
+        budgetExceeded: false,
+      });
+      const overflowError = await service
+        .exportBoard(currentUser(), exportOptions({ includeFormFields: true }), {})
+        .catch((reason: unknown) => reason);
+      expect(overflowError).toMatchObject({
+        code: 'PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED',
+        status: 413,
+        details: { limit: payloadLimit, usedBytes: payloadLimit + 1, stage: 'forms' },
+      });
+      expect(auditService.record).not.toHaveBeenCalled();
+
+      vi.mocked(formsLink.getStatusFormRecords).mockResolvedValue({
+        records: [],
+        usedBytes: remaining,
+        budgetExceeded: false,
+      });
+      const boundary = await service.exportBoard(
+        currentUser(),
+        exportOptions({ includeFormFields: true }),
+        {},
+      );
+      expect(boundary.buffer.subarray(0, 2).toString('utf8')).toBe('PK');
+      expect(auditService.record).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects when the remaining payload budget is already exhausted and candidates exist', async () => {
+      employeeLookup.listEmployeesByScope.mockResolvedValue([employee({ id: 'user-001' })]);
+      scopeService.resolveScope.mockResolvedValue(companyScope());
+      repository.listStatusTypes.mockResolvedValue(statusTypes());
+      repository.listActiveRecords.mockResolvedValue([
+        createRecord({ userId: 'user-001', formRecordId: 'form-001' }),
+      ]);
+      const { items: shortItems } = await service.getBoard(currentUser());
+      const shortRemarkBytes = Buffer.byteLength(shortItems[0].remark ?? '', 'utf8');
+      const shortBase = measureBasePayloadBytes(shortItems);
+      const targetRemarkLength = payloadLimit - (shortBase - shortRemarkBytes);
+      repository.listActiveRecords.mockResolvedValue([
+        createRecord({
+          userId: 'user-001',
+          formRecordId: 'form-001',
+          remark: 'x'.repeat(targetRemarkLength),
+        }),
+      ]);
+
+      const error = await service
+        .exportBoard(currentUser(), exportOptions({ includeFormFields: true }), {})
+        .catch((reason: unknown) => reason);
+
+      expect(error).toMatchObject({
+        code: 'PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED',
+        status: 413,
+        details: { limit: payloadLimit, usedBytes: payloadLimit, stage: 'forms' },
+      });
+      expect(formsLink.getStatusFormRecords).not.toHaveBeenCalled();
+      expect(auditService.record).not.toHaveBeenCalled();
+    });
+
+    it('never calls forms for includeFormFields=false and fails loud when forms wiring is missing', async () => {
+      employeeLookup.listEmployeesByScope.mockResolvedValue([employee({ id: 'user-001' })]);
+      scopeService.resolveScope.mockResolvedValue(companyScope());
+      repository.listStatusTypes.mockResolvedValue(statusTypes());
+      repository.listActiveRecords.mockResolvedValue([
+        createRecord({ userId: 'user-001', formRecordId: 'form-001' }),
+      ]);
+
+      const withoutForms = await service.exportBoard(currentUser(), exportOptions(), {});
+      expect(withoutForms.buffer.subarray(0, 2).toString('utf8')).toBe('PK');
+      expect(formsLink.getStatusFormRecords).not.toHaveBeenCalled();
+      expect(auditService.record).toHaveBeenCalledTimes(1);
+
+      service = new PresenceStatusService(
+        repository,
+        scopeService,
+        employeeLookup,
+        auditService,
+        eventBus,
+        undefined,
+      );
+      const error = await service
+        .exportBoard(currentUser(), exportOptions({ includeFormFields: true }), {})
+        .catch((reason: unknown) => reason);
+      expect(error).toMatchObject({ code: 'PRESENCE_EXPORT_FORMS_UNAVAILABLE', status: 500 });
+      expect(auditService.record).toHaveBeenCalledTimes(1);
+
+      repository.listActiveRecords.mockResolvedValue([]);
+      const defaultOnly = await service.exportBoard(
+        currentUser(),
+        exportOptions({ includeFormFields: true }),
+        {},
+      );
+      expect(defaultOnly.buffer.subarray(0, 2).toString('utf8')).toBe('PK');
+      expect(auditService.record).toHaveBeenCalledTimes(2);
+    });
+
+    it('pairs records by recordId, subjectId, and slotKey, leaves unmatched rows blank, and audits without values', async () => {
+      const roster = [
+        employee({ id: 'user-001', employeeNo: 'E001', name: 'Alice' }),
+        employee({ id: 'user-002', employeeNo: 'E002', name: 'Bob' }),
+      ];
+      employeeLookup.listEmployeesByScope.mockResolvedValue(roster);
+      scopeService.resolveScope.mockResolvedValue({
+        kind: 'department',
+        userId: 'user-001',
+        enterpriseId: 'enterprise-001',
+        departmentId: 'department-001',
+        departmentIds: ['department-001'],
+        degradedFromCustom: false,
+      });
+      repository.listStatusTypes.mockResolvedValue(statusTypes());
+      repository.listActiveRecords.mockResolvedValue([
+        createRecord({ id: 'record-001', userId: 'user-001', formRecordId: 'form-001' }),
+        createRecord({ id: 'record-002', userId: 'user-002', formRecordId: 'form-002' }),
+      ]);
+      vi.mocked(formsLink.getStatusFormRecords).mockResolvedValue({
+        records: [
+          formRecord('form-001', [
+            formValue({ value: 'SECRET_FORM_VALUE_123', label: '目的地' }),
+            formValue({ fieldKey: 'note', label: '说明', value: '=SUM(1,2)', sortOrder: 2 }),
+          ]),
+          formRecord('form-999', [formValue({ fieldKey: 'ghost', label: '越权列', value: 'ghost' })]),
+          formRecord(
+            'form-001',
+            [formValue({ fieldKey: 'ghost', label: '重复记录', value: 'duplicate' })],
+            { subjectId: 'user-999' },
+          ),
+          formRecord('form-002', [formValue({ fieldKey: 'ghost', label: '越权列', value: 'ghost' })], {
+            subjectId: 'user-999',
+          }),
+        ],
+        usedBytes: 200,
+        budgetExceeded: false,
+      });
+
+      const { buffer } = await service.exportBoard(
+        currentUser(),
+        exportOptions({
+          columns: ['remark', 'endAt', 'statusLabel', 'departmentName', 'employeeNo', 'userName', 'startAt'],
+          includeFormFields: true,
+        }),
+        { traceId: 'trace-export', ip: '203.0.113.10', userAgent: 'vitest-agent' },
+      );
+
+      const rows = readWorkbookRows(buffer);
+      expect(rows[0]).toEqual([
+        '姓名',
+        '工号',
+        '部门',
+        '状态',
+        '开始时间',
+        '结束时间',
+        '备注',
+        '出差 · 目的地',
+        '出差 · 说明',
+      ]);
+      expect(rows[1].slice(7)).toEqual(["SECRET_FORM_VALUE_123", "'=SUM(1,2)"]);
+      expect(rows[2].slice(7)).toEqual(['', '']);
+      expect(rows.flat().join('|')).not.toContain('ghost');
+
+      expect(auditService.record).toHaveBeenCalledTimes(1);
+      const auditPayload = auditService.record.mock.calls[0][0] as {
+        actorUserId: string;
+        actorAccount: string;
+        action: string;
+        resourceType: string;
+        traceId: string;
+        ip: string;
+        userAgent: string;
+        result: string;
+        metadata: {
+          enterpriseId: string;
+          scope: { kind: string; departmentIds: string[]; degradedFromCustom: boolean };
+          columns: {
+            base: string[];
+            forms: Array<{ slotKey: string; fieldKey: string; label: string }>;
+          };
+          rowCount: number;
+        };
+      };
+      expect(auditPayload).toEqual({
+        actorUserId: 'user-001',
+        actorAccount: 'alice',
+        action: 'presence.board.export',
+        resourceType: 'presence.board',
+        traceId: 'trace-export',
+        ip: '203.0.113.10',
+        userAgent: 'vitest-agent',
+        result: 'success',
+        metadata: {
+          enterpriseId: 'enterprise-001',
+          scope: {
+            kind: 'department',
+            departmentIds: ['department-001'],
+            degradedFromCustom: false,
+          },
+          columns: {
+            base: allColumns,
+            forms: [
+              { slotKey: 'presence.status.business_trip', fieldKey: 'destination', label: '出差 · 目的地' },
+              { slotKey: 'presence.status.business_trip', fieldKey: 'note', label: '出差 · 说明' },
+            ],
+          },
+          rowCount: 2,
+        },
+      });
+      expect(JSON.stringify(auditService.record.mock.calls)).not.toContain('SECRET_FORM_VALUE_123');
+      expect(JSON.stringify(auditService.record.mock.calls)).not.toContain('Alice');
+    });
+
+    it('propagates forms port errors without auditing', async () => {
+      employeeLookup.listEmployeesByScope.mockResolvedValue([employee({ id: 'user-001' })]);
+      scopeService.resolveScope.mockResolvedValue(companyScope());
+      repository.listStatusTypes.mockResolvedValue(statusTypes());
+      repository.listActiveRecords.mockResolvedValue([
+        createRecord({ userId: 'user-001', formRecordId: 'form-001' }),
+      ]);
+      const failure = new Error('forms db is down');
+      vi.mocked(formsLink.getStatusFormRecords).mockRejectedValue(failure);
+
+      await expect(
+        service.exportBoard(currentUser(), exportOptions({ includeFormFields: true }), {}),
+      ).rejects.toBe(failure);
+      expect(auditService.record).not.toHaveBeenCalled();
+    });
+
+    it('does not return a file when the success audit fails', async () => {
+      employeeLookup.listEmployeesByScope.mockResolvedValue([employee({ id: 'user-001' })]);
+      scopeService.resolveScope.mockResolvedValue(companyScope());
+      repository.listStatusTypes.mockResolvedValue(statusTypes());
+      repository.listActiveRecords.mockResolvedValue([]);
+      auditService.record.mockRejectedValue(new Error('audit storage is down'));
+
+      await expect(service.exportBoard(currentUser(), exportOptions(), {})).rejects.toThrow(
+        'audit storage is down',
+      );
+      expect(auditService.record).toHaveBeenCalledTimes(1);
+    });
+  });
 });
 
 type MockPresenceRepository = {
@@ -917,6 +1506,7 @@ interface MockEventBus extends EventBus {
 function createRepositoryMock(): MockPresenceRepository {
   return {
     listActiveRecords: vi.fn(),
+    sumActiveRecordTextBytes: vi.fn().mockResolvedValue(0),
     listUserRecords: vi.fn(),
     createRecord: vi.fn(),
     cancelRecord: vi.fn(),
@@ -1015,6 +1605,77 @@ function employee(overrides: Partial<EmployeeLookupDto> = {}): EmployeeLookupDto
     departmentName: 'Operations',
     ...overrides,
   };
+}
+
+function rosterTextBytes(employee: EmployeeLookupDto): number {
+  return (
+    Buffer.byteLength(employee.id, 'utf8') +
+    Buffer.byteLength(employee.name, 'utf8') +
+    Buffer.byteLength(employee.employeeNo, 'utf8') +
+    Buffer.byteLength(employee.departmentId ?? '', 'utf8') +
+    Buffer.byteLength(employee.departmentName ?? '', 'utf8')
+  );
+}
+
+function readWorkbookRows(buffer: Buffer): string[][] {
+  const entries = unzipSync(new Uint8Array(buffer));
+  const sharedXml = entries['xl/sharedStrings.xml']
+    ? strFromU8(entries['xl/sharedStrings.xml'])
+    : '';
+  const sharedStrings = [...sharedXml.matchAll(/<si>([\s\S]*?)<\/si>/g)].map((match) =>
+    decodeXml(
+      [...match[1].matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map((text) => text[1]).join(''),
+    ),
+  );
+  const sheetXml = entries['xl/worksheets/sheet1.xml']
+    ? strFromU8(entries['xl/worksheets/sheet1.xml'])
+    : '';
+  const rows = [...sheetXml.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)].map((rowMatch) => {
+    const cells: string[] = [];
+    const cellPattern = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
+    for (const cellMatch of rowMatch[1].matchAll(cellPattern)) {
+      const attributes = cellMatch[1];
+      const reference = /\br="([A-Z]+)\d+"/.exec(attributes)?.[1] ?? '';
+      const columnIndex =
+        [...reference].reduce((total, character) => total * 26 + character.charCodeAt(0) - 64, 0) -
+        1;
+      const type = /\bt="([^"]+)"/.exec(attributes)?.[1];
+      const inner = cellMatch[2] ?? '';
+      const rawValue = /<v>([\s\S]*?)<\/v>/.exec(inner)?.[1] ?? '';
+      let value = '';
+      if (type === 's') {
+        value = sharedStrings[Number(rawValue)] ?? '';
+      } else if (type === 'inlineStr') {
+        value = decodeXml(
+          [...inner.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map((text) => text[1]).join(''),
+        );
+      } else {
+        value = decodeXml(rawValue);
+      }
+      if (columnIndex >= 0) {
+        cells[columnIndex] = value;
+      }
+    }
+    return Array.from({ length: cells.length }, (_, index) => cells[index] ?? '');
+  });
+  const width = rows.reduce((max, row) => Math.max(max, row.length), 0);
+  return rows.map((row) => Array.from({ length: width }, (_, index) => row[index] ?? ''));
+}
+
+function decodeXml(value: string): string {
+  return value.replace(
+    /&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g,
+    (entity, code: string) => {
+      if (code === 'amp') return '&';
+      if (code === 'lt') return '<';
+      if (code === 'gt') return '>';
+      if (code === 'quot') return '"';
+      if (code === 'apos') return "'";
+      if (code.startsWith('#x')) return String.fromCodePoint(Number.parseInt(code.slice(2), 16));
+      if (code.startsWith('#')) return String.fromCodePoint(Number.parseInt(code.slice(1), 10));
+      return entity;
+    },
+  );
 }
 
 function statusTypes() {

@@ -20,6 +20,13 @@ const OTHER_USER_ACTOR: PresenceRepositoryActorContext = {
   departmentName: '产品部',
 };
 
+function textBytes(record: object): number {
+  return Object.values(record).reduce(
+    (total, value) => total + (typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0),
+    0,
+  );
+}
+
 describe('InMemoryPresenceRepository', () => {
   it('returns active records filtered by enterprise, time window, and scope', async () => {
     const repo = new InMemoryPresenceRepository();
@@ -280,6 +287,105 @@ describe('InMemoryPresenceRepository', () => {
         (type) => type.isDefault,
       ),
     ).toMatchObject({ key: 'working' });
+  });
+
+  it('sums active record text bytes with the same filters as listActiveRecords, including multibyte remarks', async () => {
+    const repo = new InMemoryPresenceRepository();
+    const active = await repo.createRecord(
+      {
+        status: 'business_trip',
+        startAt: '2026-05-25T08:00:00.000Z',
+        endAt: '2026-05-25T18:00:00.000Z',
+        remark: '客户拜访🙂 abc',
+      },
+      ACTOR,
+    );
+    await repo.createRecord(
+      {
+        status: 'leave',
+        startAt: '2026-05-25T08:00:00.000Z',
+        endAt: '2026-05-25T18:00:00.000Z',
+        remark: '其他用户不应计入',
+      },
+      OTHER_USER_ACTOR,
+    );
+    const cancelled = await repo.createRecord(
+      {
+        status: 'out',
+        startAt: '2026-05-25T08:00:00.000Z',
+        endAt: '2026-05-25T18:00:00.000Z',
+        remark: '已取消不应计入'.repeat(20),
+      },
+      ACTOR,
+    );
+    await repo.cancelRecord({
+      recordId: cancelled.id,
+      actorUserId: ACTOR.userId,
+      cancelledAt: '2026-05-25T09:00:00.000Z',
+    });
+    await repo.createRecord(
+      {
+        status: 'business_trip',
+        startAt: '2026-05-26T08:00:00.000Z',
+        endAt: '2026-05-26T18:00:00.000Z',
+        remark: '时段之外不应计入',
+      },
+      ACTOR,
+    );
+    await repo.createRecord(
+      {
+        status: 'business_trip',
+        startAt: '2026-05-25T08:00:00.000Z',
+        endAt: '2026-05-25T18:00:00.000Z',
+        remark: '其他企业不应计入',
+      },
+      { ...ACTOR, enterpriseId: 'ent-2' },
+    );
+
+    const query = {
+      enterpriseId: 'ent-1',
+      at: '2026-05-25T12:00:00.000Z',
+      userIds: ['user-1'],
+    };
+    const listed = await repo.listActiveRecords(query);
+    expect(listed.map((record) => record.id)).toEqual([active.id]);
+    const expected = listed.reduce((total, record) => total + textBytes(record), 0);
+    expect(expected).toBeGreaterThan(Buffer.byteLength(active.remark ?? '', 'utf8'));
+    expect(expected).toBeGreaterThan(
+      ['id', 'enterpriseId', 'userId', 'employeeNo', 'userName', 'departmentId', 'departmentName', 'status', 'startAt', 'endAt', 'remark', 'createdBy', 'createdAt', 'formRecordId']
+        .map((field) => String(active[field as keyof typeof active] ?? ''))
+        .join('').length,
+    );
+    await expect(repo.sumActiveRecordTextBytes(query)).resolves.toBe(expected);
+
+    const allActive = await repo.listActiveRecords({
+      enterpriseId: 'ent-1',
+      at: '2026-05-25T12:00:00.000Z',
+    });
+    await expect(
+      repo.sumActiveRecordTextBytes({ enterpriseId: 'ent-1', at: '2026-05-25T12:00:00.000Z' }),
+    ).resolves.toBe(allActive.reduce((total, record) => total + textBytes(record), 0));
+
+    await expect(
+      repo.sumActiveRecordTextBytes({
+        enterpriseId: 'ent-1',
+        at: '2026-05-25T12:00:00.000Z',
+        userIds: ['user-2'],
+      }),
+    ).resolves.toBeGreaterThan(0);
+    await expect(
+      repo.sumActiveRecordTextBytes({
+        enterpriseId: 'ent-1',
+        at: '2026-05-26T12:00:00.000Z',
+        userIds: ['missing-user'],
+      }),
+    ).resolves.toBe(0);
+    await expect(
+      repo.sumActiveRecordTextBytes({
+        enterpriseId: 'ent-missing',
+        at: '2026-05-25T12:00:00.000Z',
+      }),
+    ).resolves.toBe(0);
   });
 
   it('uses the supplied default status key as the overlap exemption', async () => {

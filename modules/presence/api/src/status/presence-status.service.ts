@@ -8,12 +8,14 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { ApiError } from '@work/errors';
 import { EVENT_BUS, type EventBus } from '@work/event-bus';
 import type {
   CurrentUserDto,
   EmployeeLookupDto,
   PlatformEmployeeLookupPort,
   PlatformAuditPort,
+  PlatformScope,
   PlatformScopePort,
 } from '@work/platform-contract';
 import {
@@ -24,10 +26,14 @@ import {
 import type {
   CreatePresenceStatusRecordInput,
   PresenceBoardEntryDto,
+  PresenceBoardExportOptions,
   PresenceEmployeeStatusDto,
   PresenceStatusRecordDto,
 } from '@work/presence-contract';
 import {
+  PRESENCE_EXPORT_BASE_COLUMNS,
+  PRESENCE_EXPORT_MAX_PAYLOAD_BYTES,
+  PRESENCE_EXPORT_MAX_ROWS,
   presenceEvents,
   presencePermissions,
   type PresenceStatusChangedEvent,
@@ -37,7 +43,13 @@ import type { PresenceRepository, PresenceRepositoryActorContext } from '../db/p
 import {
   PRESENCE_FORMS_LINK,
   type PresenceFormsLinkPort,
+  type PresenceFormsLinkRecordView,
 } from '../forms-link/presence-forms-link.port';
+import {
+  buildPresenceBoardExportTable,
+  measureBasePayloadBytes,
+  renderPresenceBoardWorkbook,
+} from './presence-board-export.workbook';
 
 export interface PresenceAuditContext {
   traceId?: string;
@@ -60,6 +72,14 @@ export class PresenceStatusService {
   ) {}
 
   async getBoard(currentUser: CurrentUserDto): Promise<{ items: PresenceBoardEntryDto[] }> {
+    const { items } = await this.loadBoardData(currentUser);
+    return { items };
+  }
+
+  private async loadBoardData(
+    currentUser: CurrentUserDto,
+    limits?: { maxRows?: number; maxPayloadBytes?: number },
+  ): Promise<{ items: PresenceBoardEntryDto[]; scope: PlatformScope }> {
     const scope = await this.scopeService.resolveScope(currentUser, 'presence');
     const at = new Date().toISOString();
 
@@ -92,13 +112,42 @@ export class PresenceStatusService {
     }
 
     if (roster.length === 0) {
-      return { items: [] };
+      return { items: [], scope };
+    }
+
+    if (limits?.maxRows !== undefined && roster.length > limits.maxRows) {
+      throw new ApiError(
+        'PRESENCE_EXPORT_ROW_LIMIT_EXCEEDED',
+        `导出范围超过 ${PRESENCE_EXPORT_MAX_ROWS} 行上限`,
+        { status: 413, details: { limit: PRESENCE_EXPORT_MAX_ROWS } },
+      );
+    }
+
+    const rosterIds = roster.map((employee) => employee.id);
+
+    if (limits?.maxPayloadBytes !== undefined) {
+      const recordBytes = await this.repository.sumActiveRecordTextBytes({
+        enterpriseId: scope.enterpriseId,
+        at,
+        userIds: rosterIds,
+      });
+      const usedBytes = measureRosterTextBytes(roster) + recordBytes;
+      if (usedBytes > limits.maxPayloadBytes) {
+        throw new ApiError(
+          'PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED',
+          `导出数据超过 ${PRESENCE_EXPORT_MAX_PAYLOAD_BYTES} 字节上限`,
+          {
+            status: 413,
+            details: { limit: limits.maxPayloadBytes, usedBytes, stage: 'base' },
+          },
+        );
+      }
     }
 
     const records = await this.repository.listActiveRecords({
       enterpriseId: scope.enterpriseId,
       at,
-      userIds: roster.map((employee) => employee.id),
+      userIds: rosterIds,
     });
     // listActiveRecords is newest-first; keep the first row if legacy data overlaps.
     const recordByUser = new Map<string, PresenceStatusRecordDto>();
@@ -137,7 +186,131 @@ export class PresenceStatusService {
         formRecordId: record.formRecordId,
       };
     });
-    return { items };
+    return { items, scope };
+  }
+
+  async exportBoard(
+    currentUser: CurrentUserDto,
+    options: PresenceBoardExportOptions,
+    auditContext: PresenceAuditContext,
+  ): Promise<{ buffer: Buffer }> {
+    const { items, scope } = await this.loadBoardData(currentUser, {
+      maxRows: PRESENCE_EXPORT_MAX_ROWS,
+      maxPayloadBytes: PRESENCE_EXPORT_MAX_PAYLOAD_BYTES,
+    });
+
+    const normalizedColumns = PRESENCE_EXPORT_BASE_COLUMNS.filter((column) =>
+      options.columns.includes(column),
+    );
+
+    const baseUsedBytes = measureBasePayloadBytes(items);
+    if (baseUsedBytes > PRESENCE_EXPORT_MAX_PAYLOAD_BYTES) {
+      throw new ApiError(
+        'PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED',
+        `导出数据超过 ${PRESENCE_EXPORT_MAX_PAYLOAD_BYTES} 字节上限`,
+        {
+          status: 413,
+          details: {
+            limit: PRESENCE_EXPORT_MAX_PAYLOAD_BYTES,
+            usedBytes: baseUsedBytes,
+            stage: 'base',
+          },
+        },
+      );
+    }
+    const remainingPayloadBytes = PRESENCE_EXPORT_MAX_PAYLOAD_BYTES - baseUsedBytes;
+
+    let formRecords: PresenceFormsLinkRecordView[] = [];
+    if (options.includeFormFields === true) {
+      const recordIds = [
+        ...new Set(
+          items
+            .map((item) => item.formRecordId)
+            .filter((id): id is string => typeof id === 'string' && id.length > 0),
+        ),
+      ];
+      if (recordIds.length > 0) {
+        if (this.formsLink === undefined) {
+          throw new ApiError(
+            'PRESENCE_EXPORT_FORMS_UNAVAILABLE',
+            '在位看板导出填报字段服务未就绪',
+            { status: 500 },
+          );
+        }
+        if (remainingPayloadBytes <= 0) {
+          throw new ApiError(
+            'PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED',
+            `导出数据超过 ${PRESENCE_EXPORT_MAX_PAYLOAD_BYTES} 字节上限`,
+            {
+              status: 413,
+              details: {
+                limit: PRESENCE_EXPORT_MAX_PAYLOAD_BYTES,
+                usedBytes: baseUsedBytes,
+                stage: 'forms',
+              },
+            },
+          );
+        }
+        const formResult = await this.formsLink.getStatusFormRecords(
+          currentUser,
+          recordIds,
+          { maxPayloadBytes: remainingPayloadBytes },
+        );
+        const usedBytes = baseUsedBytes + formResult.usedBytes;
+        if (formResult.budgetExceeded || usedBytes > PRESENCE_EXPORT_MAX_PAYLOAD_BYTES) {
+          throw new ApiError(
+            'PRESENCE_EXPORT_PAYLOAD_LIMIT_EXCEEDED',
+            `导出数据超过 ${PRESENCE_EXPORT_MAX_PAYLOAD_BYTES} 字节上限`,
+            {
+              status: 413,
+              details: {
+                limit: PRESENCE_EXPORT_MAX_PAYLOAD_BYTES,
+                usedBytes,
+                stage: 'forms',
+              },
+            },
+          );
+        }
+        formRecords = formResult.records;
+      }
+    }
+
+    const table = buildPresenceBoardExportTable(
+      items,
+      { columns: normalizedColumns, includeFormFields: options.includeFormFields },
+      formRecords,
+    );
+    const buffer = await renderPresenceBoardWorkbook(table);
+
+    await this.auditService.record({
+      actorUserId: currentUser.id,
+      actorAccount: currentUser.account,
+      action: 'presence.board.export',
+      resourceType: 'presence.board',
+      traceId: auditContext.traceId,
+      ip: auditContext.ip,
+      userAgent: auditContext.userAgent,
+      result: 'success',
+      metadata: {
+        enterpriseId: currentUser.enterpriseId,
+        scope: {
+          kind: scope.kind,
+          departmentIds: scope.departmentIds,
+          degradedFromCustom: scope.degradedFromCustom,
+        },
+        columns: {
+          base: [...normalizedColumns],
+          forms: table.formColumns.map(({ slotKey, fieldKey, label }) => ({
+            slotKey,
+            fieldKey,
+            label,
+          })),
+        },
+        rowCount: items.length,
+      },
+    });
+
+    return { buffer };
   }
 
   async getEmployeeStatus(
@@ -381,4 +554,19 @@ export class PresenceStatusService {
 
     return cancelled;
   }
+}
+
+const ROSTER_TEXT_FIELDS = ['id', 'name', 'employeeNo', 'departmentId', 'departmentName'] as const;
+
+function measureRosterTextBytes(roster: readonly EmployeeLookupDto[]): number {
+  let total = 0;
+  for (const employee of roster) {
+    for (const field of ROSTER_TEXT_FIELDS) {
+      const value = employee[field];
+      if (typeof value === 'string') {
+        total += Buffer.byteLength(value, 'utf8');
+      }
+    }
+  }
+  return total;
 }

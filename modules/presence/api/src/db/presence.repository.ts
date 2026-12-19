@@ -46,6 +46,12 @@ export interface PresenceRepository {
   listActiveRecords(
     query: PresenceRepositoryListActiveRecordsQuery,
   ): Promise<PresenceStatusRecordDto[]>;
+  /**
+   * Total UTF-8 byte length of every text field on the active records that
+   * listActiveRecords(query) would load. Uses the same enterprise/time/user
+   * filters so exports can reject an oversized base payload before loading it.
+   */
+  sumActiveRecordTextBytes(query: PresenceRepositoryListActiveRecordsQuery): Promise<number>;
   listUserRecords(enterpriseId: string, userId: string): Promise<PresenceStatusRecordDto[]>;
   createRecord(
     input: CreatePresenceStatusRecordInput,
