@@ -29,6 +29,7 @@
 - Negative test with git removed from PATH: `node scripts/check-branch.mjs` exit 1 and `node scripts/check-doc-refs.mjs` exit 1, both naming the missing git; before the fix both passed silently.
 - `pnpm vitest run --config vitest.config.mts scripts`: pass — 9 files / 108 tests.
 - `pnpm check:repo`: pass — fidelity 215 files, evidence form, goal, skills, doc-refs and branch gate.
+- `pnpm verify`: pass (exit 0) — lint, check:repo, typecheck, test (unit 378 passed / 39 PG-gated skipped; web 136 passed), test:e2e (63 passed), build.
 
 ## 2026-10-07
 
