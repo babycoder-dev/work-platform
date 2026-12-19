@@ -10,8 +10,9 @@
   （`5950e74..da8b34d` 仅改 7 个文档、**未改任何代码**）；**实现分支从含 `da8b34d` 的 `main` 切**。本文行号以 `da8b34d` 工作树为准，若再移位以章节/符号名重定位。
 - **安全敏感：是**（新增权限点 + 新 schema/敏感数据表 + 设置写接口 + 审计）。按 RFC §11 `:693` 与 §13 `:778`，**合并前必须过 security-reviewer**，有未关闭 High/Major 不得合并。关注面见 §0.6 / §4.4。
 - **交付形态**：`feat/m10-1-report-foundation` 分支 + PR；**无 UI**（页面在 M10-5/6）。本任务包落稿分支 `docs/m10-1-report-foundation` 只改本文，不动代码、不 commit/push。
-- **任务包状态**：**评审通过（2026-12-19）——独立评审 P1 ×2、P2 ×4 已修订并经复核可执行，可开工。** lead 已确认 §0.4 的 Q-1 ～ Q-6 全部按推荐口径（D-3 局部合并 PUT、D-5 `HTTP_409` 不新增 code、D-4 校验上界、D-6 settings PUT 事务 + 企业级 advisory lock、D-1 contract 冻结全部 §8 DTO + `UpdateDailyReportSettingsInputDto` + 8 个 RFC error code、D-7 迁移内 IMMUTABLE 校验函数由 CHECK 引用）。
+- **任务包状态**：**评审通过（2026-12-19）——独立评审 P1 ×2、P2 ×4 已修订并经复核可执行，可开工。** lead 已确认 §0.4 的 Q-1 ～ Q-6 全部按推荐口径（D-3 局部合并 PUT、D-5 `HTTP_409` 不新增 code、D-4 校验上界、D-6 settings PUT 事务 + 企业级 advisory lock、D-1 contract 冻结全部 §8 DTO + `UpdateDailyReportSettingsInputDto` + 8 个 RFC error code、D-7 迁移内 IMMUTABLE 校验函数由 CHECK 引用）。**PR #59 上 Codex 的 2 条 P2 已在本版落修（待复核）。**
 - **本轮修订（2026-12-19，回应独立评审 P1×2 + P2×4）**：P1-1 补 `platform-api.e2e-spec.ts:349` 的 report-active 翻转（§2.7/§3/§4.2.8/§6）；P1-2 DTO 改 `@ValidateIf(value !== undefined)` + `null` 用例（§2.6/§4.2.4/§4.2.6）；P2-1 `report_date::text` 与 `TZ=Asia/Shanghai` 的 PG 验证（§2.4/§4.1/§4.2.7/§4.3）；P2-2 审计失败统一为「catch + ERROR 日志 + 仍 200、缺口显式接受」（D-9/§0.6/§2.6/§4.2.4/§4.4/§5）；P2-3 补两连接 PG 并发用例（§4.2.7）；P2-4 状态改为待复核、`permissions.spec.ts` 改必做（§2.1/§3）。
+- **PR #59 Codex P2 修订（2026-12-19）**：**P2-A（内存事务串行化）**——in-memory repository 的 `withTransaction` 不再 `work(this)` 直通，改用 async mutex / FIFO 队列串行化（事务入口持有的互斥即等价于 PG `lockDailySettings`），并补「无锁会复现、有锁满足不变量」的并发交错单测（D-6/§0.6-8/§2.4/§4.2.5/§4.3/§5）；**P2-B（锁下重算日期）**——`resolveDeadlineForDate`/`ensureCurrentDayDeadline` 的「拿锁 → 读 settings → 算 today → 校验/ensure」全部在**同一事务**内、基于**锁内 settings** 重算 business date，绝不先算 today 再进锁、不调用会另开事务的公开 ensure；补跨日时区（Asia/Shanghai ↔ 跨日时区，双向）并发用例与 §4.2.7/§4.3 断言（D-12/D-14/§2.6/§4.2.4/§4.2.5/§4.2.7）。
 
 ## 0. 任务定位 / 决策
 
@@ -53,21 +54,21 @@ contract 补 DTO/events/permissions/manifest（含前端 manifest）→ 新建 `
 - **D-4（时区/工作日的校验口径）**（2026-12-19 lead 已确认）：`timezone` 用 `Intl.DateTimeFormat(...,{timeZone})` 校验并取 `resolvedOptions().timeZone` 作为**规范化存储值**；拒绝偏移写法（如 `+08:00`）与非 IANA 串；长度 ≤64。`normalizeIanaTimezone` 把 `Asia/Shanghai`/`UTC`/`Etc/GMT+8` 等视为合法，把 `asia/shanghai` 规范化为 `Asia/Shanghai`。`workdays` 允许空数组 `[]`（等价于没有默认工作日，只有 `extraWorkdays` 应报）；`excludedDates`/`extraWorkdays` 各为合法 `YYYY-MM-DD`、各自去重、互不相交；`completedExtraRoleCodes` 每项 1..64 字符、无首尾空白、不重复，最多 20 项；两个日期数组各最多 366 项。上述语义校验失败一律 400 `REPORT_DAILY_SETTINGS_INVALID`；DTO 层的类型/未知字段错误仍是 `dtoValidationPipe` 的 `HTTP_400`（不吞掉 DTO 校验）。
 - **D-5（时区被锁后的 409 code）**（2026-12-19 lead 已确认）：已存在任一 `daily_deadlines` 行后 PUT 改 `timezone` → **`ConflictException`** → 统一错误信封 `HTTP_409`（RFC §8 `:523` 的「其余沿用 Nest 异常 → filter 的 `HTTP_xxx`」）。**不新增 `REPORT_*` code**；固定可读 message（测试同时断言 409 + `code:'HTTP_409'` + 文案）。备选「另加 `REPORT_DAILY_TIMEZONE_LOCKED`」**未采纳**（如未来要改为可区分 code，需同步 module-contract、测试与安全评审）。
 - **D-6（UoW / 锁的边界）**（2026-12-19 lead 已确认）：M10-1 引入**最小事务/UoW**：postgres repository 提供 `withTransaction(work)`（`pg.Pool.connect` → `BEGIN`/`COMMIT`/`ROLLBACK`）；settings 的 PUT（读设置 → 时区/日行检查 → 必要时按旧设置 ensure 今日 → 写设置）在**一个事务**内完成，事务开头用
-  `SELECT pg_advisory_xact_lock(hashtextextended('report:daily-schedule:' || $1, 0))` 串行化「本企业的 settings/date 行写」；in-memory 实现同步委托（无并发交错）。**RFC §5.2 `:132` 规定的提交并发锁 `pg_advisory_xact_lock(hashtextextended('<enterpriseId>:<report_date>:<subjectId>', 0))` 属于 M10-2，不在 M10-1 实现**（本切片不写 header/version/outbox/孤儿）。两者 key 前缀不同、互不阻塞。
+  `SELECT pg_advisory_xact_lock(hashtextextended('report:daily-schedule:' || $1, 0))` 串行化「本企业的 settings/date 行写」；**in-memory 实现用 async mutex / FIFO 队列串行化 `withTransaction`，与 PG advisory lock 等价**（`lockDailySettings` 在内存模式由事务入口的 mutex 持有、no-op；**不能只做 `work(this)` 直通**——async 回调会在 `await` 处交错，§4.2.5 的 barrier 用例会复现坏状态）。**RFC §5.2 `:132` 规定的提交并发锁 `pg_advisory_xact_lock(hashtextextended('<enterpriseId>:<report_date>:<subjectId>', 0))` 属于 M10-2，不在 M10-1 实现**（本切片不写 header/version/outbox/孤儿）。两者 key 前缀不同、互不阻塞。
 - **D-7（schema 的 CHECK 实现）**（2026-12-19 lead 已确认）：标量/枚举 CHECK 直接写进 DDL；`workdays` 唯一整数 1..7、`excluded_dates`/`extra_workdays` 合法日期/去重/互不相交这些**数组级**不变量，Postgres CHECK 不能带子查询，改用迁移里定义的 `report.daily_settings_arrays_valid(workdays, excluded_dates, extra_workdays)`（`LANGUAGE sql IMMUTABLE`，用 `jsonb_array_elements` + `pg_input_is_valid`）+ `CHECK` 引用；其余数组（`completed_extra_role_codes`）DB 只查 `jsonb_typeof='array'`，元素级校验在 service。**新增这 1 个 report schema 内纯函数**是实施细节（RFC 只说 `-- CHECK`），不改任何既有 schema。
 - **D-8（repository 的 M10-1 范围）**：双 repo 在 M10-1 只实现**本切片有消费者的** settings + deadlines 读写（含事务/provider 选择）与最小 UoW；其余 7 张表本切片**只落 schema 与约束**，不预写无消费者的 repository 方法（M10-2 加 reports/versions/orphans/outbox；M10-3 加 rosters/expected_members/汇总查询；M10-4 加 reminder_dispatches）。两个实现语义严格对齐（返回拷贝、租户过滤、ISO 时间、幂等 ensure）。
 - **D-9（审计 metadata）**：`report.daily.settings.update`（RFC §10 `:664`）的 metadata 固定为
   `{ changedFields: string[], before: Record<string, unknown> | null, after: Record<string, unknown> }`；字段名用 DTO 的 camelCase 名；`before`/`after` 只含实际变更的键（首次 PUT `before: null`、`after` 为全部已存设置）；不含任何字段值以外的敏感数据（settings 本身是非敏感配置）。`resourceType: 'report.daily_settings'`、`resourceId: currentUser.enterpriseId`、`result: 'success'`、actor/traceId/ip/userAgent 按既有口径。**审计失败语义（全文统一；P2-2）**：审计在事务提交后按 **best-effort** 写——`try { await auditService.record(...) } catch (error) { logger.error(...) }`；失败时记结构化 ERROR 日志（action/resourceId/enterpriseId/changedFields/错误摘要，**不写** settings 值或其它敏感信息），**仍返回 200 + 已保存设置**（不回滚、不做外补偿；M10-1 不为 settings 建 outbox / 不自动重试）；**审计缺口显式接受**（真实变更仍可由 `daily_settings.updated_at`/`updated_by` 与日志对账），不得静默吞掉，也不得把已提交的 PUT 报成 500。理由：RFC 的 outbox 补偿只覆盖 submit（§5.2 `:156-166`），settings 审计跨 platform schema 无法与 report 事务原子；若 security-reviewer 不接受该缺口，须停下回报 lead 再定方案（如另立切片）。
 - **D-10（driver 选择）**：`REPORT_REPOSITORY_DRIVER === 'memory' || PLATFORM_REPOSITORY_DRIVER === 'memory'` → in-memory，否则 postgres（与 `notification.module.ts` 的「模块变量或 PLATFORM 变量」口径一致）；e2e 的 env 保存/恢复须包含 `REPORT_REPOSITORY_DRIVER`。`readReportDatabaseConfig()` 读 `DATABASE_URL` / `DATABASE_SSL`（沿 `presence` 的 `db.config.ts`）。
 - **D-11（时间/日历 helper 公开面）**：纯函数落在 `modules/report/api/src/daily/daily-time.ts` 与 `daily-calendar.ts`，从 `@work/report-api` 的入口导出供 M10-2/3/4 复用（`resolveLocalWallClock`、`localDateOf`、`isValidCalendarDate`、`dayStartInstant`、`dayEndInstant`、`computeDailyDeadlineTimes`、`isScheduledWorkday`、`isoWeekdayOfDate`、`normalizeIanaTimezone`、`isValidIanaTimezone`）；**必须用 `Intl`/ICU**（`compatible` 语义，见 §2.5），不许用 `new Date(y,m,d,...)` / 固定偏移 / 手算 DST。
-- **D-12（ensure 方法契约）**：`DailyReportSettingsService.ensureCurrentDayDeadline(enterpriseId: string): Promise<DailyDeadlineRecord | undefined>` 是 M10-2/3/4 的唯一「当前业务日物化」入口：未配置 → 返回 `undefined` 且**不写任何行**；已配置 → 以 `REPORT_CLOCK` 的 now 在该企业业务时区取本地日，若已有当日行返回它，否则按当时 settings 计算并 `INSERT ... ON CONFLICT DO NOTHING`（幂等/不可变）；只可能写**当前业务日**这一行，绝不写过去/未来日。`GET /settings` 不调用它；M10-1 里唯一会通过 HTTP 触发它的是「PUT 改 deadline/lead 且 timezone 不变」的旧设置固化路径（§2.6）。
+- **D-12（ensure 方法契约；本轮修订）**：`DailyReportSettingsService.ensureCurrentDayDeadline(enterpriseId: string): Promise<DailyDeadlineRecord | undefined>` 是 M10-2/3/4 的唯一「当前业务日物化」入口：未配置 → 返回 `undefined` 且**不写任何行**；已配置 → 以 `REPORT_CLOCK` 的 now 在该企业业务时区取本地日，若已有当日行返回它，否则按当时 settings 计算并 `INSERT ... ON CONFLICT DO NOTHING`（幂等/不可变）；只可能写**当前业务日**这一行，绝不写过去/未来日。**`today` 必须在 `withTransaction` + `lockDailySettings` 之后、基于锁内读到的 `settings.timezone` 计算一次**（不得在锁外先算 today 再进锁）；返回的 `deadline.reportDate` 等于该锁内 today。`GET /settings` 不调用它；M10-1 里唯一会通过 HTTP 触发它的是「PUT 改 deadline/lead 且 timezone 不变」的旧设置固化路径（§2.6）。
 - **D-13（合同/实现不越界）**：`report` api **不 import** `@work/forms-*` / `@work/presence-*` / `@work/notification-*` 的 contract/api，也不 import `apps/platform-api/src` 内部路径；只 import `@work/platform-api` 的 `PlatformModule`（注入 `@work/platform-contract` 的端口）。M10-1 只用到 `PLATFORM_AUDIT_SERVICE`；不新增 platform-contract 方法（`listActiveEnterpriseIds` 属 M10-4，安全基线 §16 的端口扩面评估也在 M10-4 补）。
-- **D-14（带 date 读的统一历史规则 helper）**：RFC §13 M10-1 把「仅当前业务日 ensure/物化、过去无 deadline 行 → 历史不可用」列进本切片；M10-1 **没有**日期读端点，因此落一个无 HTTP 的共享 helper `DailyReportSettingsService.resolveDeadlineForDate(enterpriseId, reportDate?)`（M10-2 的 `/me`、`/reports` 与 M10-3 的 `/summary` 必须复用它，别再各自写历史规则）：
-  1. 先读 `daily_settings`：无行 → **409 `REPORT_DAILY_SETTINGS_NOT_CONFIGURED`**（优先于日期校验）；
-  2. `reportDate` 缺省 = 业务时区今天（`localDateOf(clock.now(), timezone)`）；显式 `date` 必须 `YYYY-MM-DD` 且是真实日历日，否则 **400 `REPORT_DAILY_INVALID_DATE`**；
-  3. `date > today` → **400 `REPORT_DAILY_INVALID_DATE`**；
-  4. `date == today` → 调用 `ensureCurrentDayDeadline(enterpriseId)` 并返回当日行（可 ensure）；
-  5. `date < today` → **只读** `findDailyDeadline(enterpriseId, date)`：有 → 返回该行；无 → **409 `REPORT_DAILY_HISTORY_UNAVAILABLE`**，`details: { reportDate, reason: 'DAILY_DEADLINE_NOT_MATERIALIZED' }`；**绝不**用当前设置回推、绝不补写过去行。
+- **D-14（带 date 读的统一历史规则 helper；本轮修订）**：RFC §13 M10-1 把「仅当前业务日 ensure/物化、过去无 deadline 行 → 历史不可用」列进本切片；M10-1 **没有**日期读端点，因此落一个无 HTTP 的共享 helper `DailyReportSettingsService.resolveDeadlineForDate(enterpriseId, reportDate?)`（M10-2 的 `/me`、`/reports` 与 M10-3 的 `/summary` 必须复用它，别再各自写历史规则）。**整个流程必须在一个 `withTransaction` + `lockDailySettings(enterpriseId)` 内完成**（PG advisory lock / 内存 async mutex 皆然）：
+  1. **先拿锁**，再在锁内 `findDailySettings`：无行 → **409 `REPORT_DAILY_SETTINGS_NOT_CONFIGURED`**；
+  2. 用**锁内刚读到的** `settings.timezone` 与 `clock.now()` 计算 `today = localDateOf(...)` 一次（**不得在锁外先读 settings 算 today 再进锁**；`ensureCurrentDayDeadline` 同样如此）；
+  3. `reportDate` 缺省 = 上述锁内 today；显式值可在锁外先做 `YYYY-MM-DD`/真实日历日格式校验，但依赖 settings 的「今天/过去/未来」判断必须用**锁内 today** 复验；
+  4. `date > today` → **400 `REPORT_DAILY_INVALID_DATE`**；`date == today` → 在**同一事务**内用锁内 `settings` 计算并 `insertDailyDeadlineIfAbsent`（**不调用会另开事务/重读 settings 的公开 `ensureCurrentDayDeadline`**），返回该行；`date < today` → `findDailyDeadline(enterpriseId, date)`：有 → 返回；无 → **409 `REPORT_DAILY_HISTORY_UNAVAILABLE`**，`details: { reportDate, reason: 'DAILY_DEADLINE_NOT_MATERIALIZED' }`；**绝不**用当前设置回推、绝不补写过去行；
+  5. **一致性保证**：返回的 `deadline.reportDate` 恒等于显式请求的 date，或缺省时恒等于**同一锁内** computed today；并发 PUT 改 timezone 导致跨日时，只允许「拿到锁的一方先执行」的两种合法结局（§4.2.5/§4.2.7 并发用例），绝不允许「锁前旧 today 校验 + 锁内新 settings 建出另一天行」的拼接结果。若锁内复验发现原 date 已变未来 → 400 `REPORT_DAILY_INVALID_DATE`；已变过去 → 按只读历史规则（无行 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`，**不补写**）；不重试换日期。
   该 helper 在 M10-1 即落测试（§4.2.4）；M10-2/3 的端点只在它之上加 scope/forms 门与快照逻辑。
 
 ### 0.4 RFC 未细化点的确认结果（2026-12-19 lead **全部按推荐口径批准**）
@@ -79,7 +80,7 @@ contract 补 DTO/events/permissions/manifest（含前端 manifest）→ 新建 `
 | Q-1 | PUT 是「全量覆盖」还是「局部合并」？RFC 只隐含「或请求未改」 | D-3：首次必须带 timezone；之后局部合并（缺省不变）；空 body 400；无 diff 的 PUT 为 no-op | 改成「每次必须全量传齐」；需改 DTO/测试 |
 | Q-2 | 有日行后改 timezone 的 409 用什么 code？RFC §8 的 8 个 code 未列 | D-5：`ConflictException` → `HTTP_409`，不新增 code（按 RFC §8「其余沿用 Nest 异常」） | 加 `REPORT_DAILY_TIMEZONE_LOCKED`（需 module-contract/测试/安全评审同步） |
 | Q-3 | 设置的服务端校验上界（RFC 只说「格式/去重/长度校验」） | D-4：`workdays` 允许 `[]`；日期数组各 ≤366；角色 code ≤20 项、每项 1..64、无空白、不重复 | 只保留不重叠/去重/1..7，不设数组上限 |
-| Q-4 | settings 更新要不要事务/锁？RFC 只规定 M10-2 提交锁 | D-6：`withTransaction` + 企业级 `pg_advisory_xact_lock('report:daily-schedule:'||enterpriseId)` 包裹 PUT 的读-判-写；提交锁留 M10-2 | 不锁（接受「时区冻结检查」与并发 tick 的竞态，记录为已知边界） |
+| Q-4 | settings 更新要不要事务/锁？RFC 只规定 M10-2 提交锁 | D-6：`withTransaction` + 企业级 `pg_advisory_xact_lock('report:daily-schedule:'||enterpriseId)` 包裹 PUT 的读-判-写（in-memory 用 async mutex 等价串行）；提交锁留 M10-2 | 不锁（接受「时区冻结检查」与并发 tick 的竞态，记录为已知边界） |
 | Q-5 | M10-1 是否把 §8 的 DTO 全部先落 contract / 是否加 PUT 入参 DTO / 是否加 error code 常量 | D-1：全部落；加 `UpdateDailyReportSettingsInputDto` 与 `reportErrorCodes`（仅 8 个 RFC code） | 只落 settings 相关 DTO，剩余由 M10-2/3 再加 |
 | Q-6 | 数组级 DB CHECK 怎么做（Postgres CHECK 不能带子查询） | D-7：迁移里加 1 个 report schema 的 IMMUTABLE 校验函数，CHECK 引用它 | 只做 `jsonb_typeof='array'` 的 DB 检查，日期/去重/不重叠仅 service 校验（记 RFC 偏离） |
 
@@ -105,7 +106,7 @@ contract 补 DTO/events/permissions/manifest（含前端 manifest）→ 新建 `
 5. **Nx 唯一例外**：`eslint.config.mjs` 只把 `scope:platform` 加进 `scope:report` 的 allowed tags（为 import `@work/platform-api` 的 `PlatformModule` 注入平台端口）；report 不得 import 其他业务模块 contract/api 或 `apps/platform-api/src` 内部路径；lint 必须能抓住负例（故意 import 验证后再删）。
 6. **时区/日期不可信输入**：`timezone` 只接受合法 IANA（拒绝 offset 写法/非法串），规范化存储；`deadlineTime`/lead/workdays/dates 严格校验；`now` 只来自服务端 `REPORT_CLOCK`；DST 用 ICU（`Intl`），不用进程 TZ；`report_date` 只按业务时区本地日算。
 7. **配置门控与不可逆点**：未配置（无 `daily_settings` 行）→ GET 200 `configured:false` 建议值**不落库**；首次 PUT 不物化 `daily_deadlines`；尚无任何 `daily_deadlines` 行前可改 timezone，有任一行后改 → 409 且不改任何字段；仅当前业务日 ensure，不写过去/未来日；deadline 行一旦存在不被改写（`ON CONFLICT DO NOTHING`，无 UPDATE 方法）。
-8. **UoW/锁**：`withTransaction` 正确 `BEGIN/COMMIT/ROLLBACK` 并 release；advisory lock 只在事务内、key 前缀仅用于 settings/date（不冒充 M10-2 提交锁）；in-memory 无锁但串行；无嵌套事务。
+8. **UoW/锁**：`withTransaction` 正确 `BEGIN/COMMIT/ROLLBACK` 并 release；advisory lock 只在事务内、key 前缀仅用于 settings/date（不冒充 M10-2 提交锁）；**in-memory 用 async mutex / FIFO 队列串行化 `withTransaction`（与 PG advisory lock 等价，不得只做 `work(this)` 直通）**；无嵌套事务；`resolveDeadlineForDate` 的 today 必须在锁内基于锁内 settings 重算。
 9. **审计**：`report.daily.settings.update` 按 §10 最小 metadata（字段名+前后值，非敏感配置）；**不写**字段值/通知正文/密码等；**审计写在事务提交后、best-effort**：失败捕获 + 结构化 ERROR 日志、**仍返回 200**（缺口显式接受；不建 settings outbox、不重试，见 D-9），不得 500、不得静默吞掉；security-reviewer 须确认接受该缺口（RFC 只对 submit 规定 outbox 补偿）。
 10. **错误不回显内部信息**：统一信封（`success:false` / `code` / `message` / `traceId`）；不把 DB 错误栈/PG 错误码/SQL 暴露给客户端；校验 message 可读、固定。
 11. **安全基线**：§5.3 / §16 同变更更新；RFC §16 的第 5.3 条（report 数据范围/HR 口径）在 M10-2/3 继续补，M10-1 至少写清本切片引入的敏感表、权限、门控、审计边界，并写明 `listActiveEnterpriseIds` 端口扩面**不在本切片**、将在 M10-4 同变更补 (§16)。
@@ -531,7 +532,7 @@ export interface ReportRepositoryTransaction {
   hasAnyDailyDeadline(enterpriseId: string): Promise<boolean>;
   /** INSERT ... ON CONFLICT (enterprise_id, report_date) DO NOTHING；已存在则返回旧行（不覆盖） */
   insertDailyDeadlineIfAbsent(input: InsertDailyDeadlineInput): Promise<DailyDeadlineRecord>;
-  /** 仅事务内：pg_advisory_xact_lock(hashtextextended('report:daily-schedule:' || enterpriseId, 0))；in-memory no-op */
+  /** 仅事务内：pg_advisory_xact_lock(hashtextextended('report:daily-schedule:' || enterpriseId, 0))；in-memory 事务入口已持 async mutex，为 no-op（等价互斥） */
   lockDailySettings(enterpriseId: string): Promise<void>;
 }
 export interface ReportRepository extends Omit<ReportRepositoryTransaction, 'lockDailySettings'> {
@@ -539,7 +540,7 @@ export interface ReportRepository extends Omit<ReportRepositoryTransaction, 'loc
 }
 ```
 
-- `InMemoryReportRepository`：`Map<string, DailyReportSettingsRecord>` + `Map<string, DailyDeadlineRecord>`（key `enterpriseId:reportDate`）；**构造后为空**（无 seed）；返回/写入都做深拷贝（数组不与调用方共享引用）；`upsertDailySettings` 保留 `createdAt`（插入用 input.createdAt、更新保留旧值）、更新 `updatedAt`；`insertDailyDeadlineIfAbsent` 已存在返回旧行；`hasAnyDailyDeadline` 按企业；`withTransaction` 直接 `work(this)`（同步逻辑，无交错；`lockDailySettings` no-op）。
+- `InMemoryReportRepository`：`Map<string, DailyReportSettingsRecord>` + `Map<string, DailyDeadlineRecord>`（key `enterpriseId:reportDate`）；**构造后为空**（无 seed）；返回/写入都做深拷贝（数组不与调用方共享引用）；`upsertDailySettings` 保留 `createdAt`（插入用 input.createdAt、更新保留旧值）、更新 `updatedAt`；`insertDailyDeadlineIfAbsent` 已存在返回旧行；`hasAnyDailyDeadline` 按企业。**`withTransaction` 必须用 async mutex / FIFO 队列串行化（PR #59 Codex P2-A；不得 `work(this)` 直通）**：同一 repository 实例维护 `private tail: Promise<void> = Promise.resolve()`（或等价 mutex），每次 `withTransaction(work)` 排队到 tail 之后，`await` 前一个完成后再执行 `await work(tx)`；`finally` 必须释放并唤醒下一个等待者（前一个 reject 也不能毒化队列）。**同一实例的公共写方法（`upsertDailySettings` / `insertDailyDeadlineIfAbsent`，以及为防读到中间态而同样排队的读方法）都经同一 mutex 排队；`withTransaction` 回调拿到的 `tx` 视图直接操作存储、不再排队（避免自锁），回调内只调用 `tx`、不要调公开 repo 方法**。`lockDailySettings` 在内存模式为 no-op——互斥已由事务入口的 mutex 持有，语义等价于 PG 的 advisory lock。**为什么不能直通**：async 回调在 `await` 处会交错——ensure 读到旧 timezone 后 await，PUT 在无 deadline 时改了 timezone，然后 ensure 又用旧 timezone 插 deadline（§4.2.5 的 barrier 用例无锁应复现这个坏状态，加 mutex 后只允许两种合法顺序结果）。
 - `PostgresReportRepository`：注入 `Pool`；全部参数化 SQL；`jsonb` 数组按 JS 数组读写（`JSON.stringify` 入参/`::jsonb`，读回用 `pg` 已解析的值；如 `pg` 返回 string 需 `JSON.parse` 兜底——集成测试会锁）。**`report_date` 的 `date` 往返（P2-1）**：SQL `date` 列被 node-postgres 默认解析成**本地零点**的 JS `Date`——在非 UTC 机器（如 `TZ=Asia/Shanghai`）对其 `toISOString().slice(0,10)` 会**少一天**，而 UTC 的 CI 测不出。所有 `SELECT`/`RETURNING` 必须显式写 **`report_date::text AS report_date`**（或在 report repo 内统一 `pg.types.setTypeParser(1082, value => value)` 把 date 按 text 读，二选一并全局一致）；record/DTO 的 `reportDate` 始终是 `YYYY-MM-DD` 字符串，不做 `Date` 往返。PG 集成测试必须在 `TZ=Asia/Shanghai` 下再跑一次（§4.1 / §4.2.7）；
   - `upsertDailySettings` = `INSERT ... ON CONFLICT (enterprise_id) DO UPDATE SET <mutable fields>, updated_by=EXCLUDED.updated_by, updated_at=EXCLUDED.updated_at`（**不更新 created_at**）`RETURNING *`；
   - `insertDailyDeadlineIfAbsent` = `INSERT ... ON CONFLICT (enterprise_id, report_date) DO NOTHING RETURNING *`，无返回行时 `SELECT ... WHERE enterprise_id=$1 AND report_date=$2`；
@@ -547,7 +548,7 @@ export interface ReportRepository extends Omit<ReportRepositoryTransaction, 'loc
   - PG 错误：`23514`（check violation）在 settings 写路径映射为 `ApiError(reportErrorCodes.dailySettingsInvalid, ..., {status:400})`；其余错误原样冒泡（500 不泄露 PG 文本——既有 filter 只吐 `COMMON_INTERNAL_ERROR`）。**不要**吞唯一冲突（M10-1 的 settings/deadline 路径不应有唯一冲突；`insertDailyDeadlineIfAbsent` 用 ON CONFLICT）。
 - `report-repository.token.ts`：`export const REPORT_REPOSITORY = Symbol.for('REPORT_REPOSITORY');`。
 - **M10-1 不**实现 reports/versions/orphans/outbox/rosters/expected_members/reminder_dispatches 的 repo 方法（D-8）；测试可在 PG 集成 spec 里用原生 SQL 验证这些表的约束/唯一键存在（§4.2.7）。
-- 事务/UoW 约定：settings PUT 与 `ensureCurrentDayDeadline` 都通过 `withTransaction`；**不要**在事务回调内再调 `withTransaction`（避免嵌套）；审计在事务外（提交后），且按 D-9 是 **best-effort**（`try/catch` + 结构化 ERROR 日志，失败仍 200；P2-2）。M10-2 的提交锁是**另一把 key**，届时同样用 `withTransaction`。
+- 事务/UoW 约定：settings PUT、`ensureCurrentDayDeadline` 与 `resolveDeadlineForDate` 都通过 `withTransaction`；PG 的事务内互斥由 `lockDailySettings`（advisory xact lock）提供，**in-memory 由 `withTransaction` 入口的 async mutex 提供等价互斥**（`lockDailySettings` no-op）；**不要**在事务回调内再调 `withTransaction`（避免嵌套/自锁），回调内只用 `tx`；`ensureCurrentDayDeadline` / `resolveDeadlineForDate` 的 `today` 必须在拿到该事务互斥后、基于锁内读到的 settings 计算（不得锁外预计算）；审计在事务外（提交后），且按 D-9 是 **best-effort**（`try/catch` + 结构化 ERROR 日志，失败仍 200；P2-2）。M10-2 的提交锁是**另一把 key**，届时同样用 `withTransaction`。
 
 ### 2.5 业务时区 / DST resolver / 工作日判定（纯函数）
 
@@ -595,9 +596,9 @@ export interface ReportRepository extends Omit<ReportRepositoryTransaction, 'loc
   - `getSettings(enterpriseId: string): Promise<DailyReportSettingsDto>`：`findDailySettings`；无行 → `{configured:false, ...REPORT_DAILY_SETTINGS_DEFAULTS}`（**不写库、不物化、不 `updatedAt`**）；有行 → `{configured:true, ...存储值, updatedAt}`。**永不**调用 ensure/upsert。
   - `updateSettings(currentUser, input, auditContext): Promise<DailyReportSettingsDto>`（流程伪码）：
     ```
-    now = clock.now().toISOString()
     result = await repo.withTransaction(async tx => {
       await tx.lockDailySettings(enterpriseId)                   // D-6
+      now = clock.now().toISOString()                            // P2-B：now/today 在锁内取用，勿用锁外旧 now 算 today
       existing = await tx.findDailySettings(enterpriseId)
       merged = validateAndMergeSettings(input, existing)         // invalid -> 400 REPORT_DAILY_SETTINGS_INVALID
       if (existing == undefined) {                               // 首次 PUT：合并全量缺省值
@@ -635,12 +636,12 @@ export interface ReportRepository extends Omit<ReportRepositoryTransaction, 'loc
     return toDto(result.saved)
     ```
     - `ensureTodayWithin(tx, enterpriseId, settings, nowIso)`：`today = localDateOf(new Date(nowIso), settings.timezone)`；`tx.findDailyDeadline(enterpriseId, today)` 有 → 返回；无 → `computeDailyDeadlineTimes(settings, today)` → `tx.insertDailyDeadlineIfAbsent({ enterpriseId, reportDate: today, timezone: settings.timezone, deadlineTime: settings.deadlineTime, dueReminderLeadMinutes: settings.dueReminderLeadMinutes, deadlineAt, dueReminderAt, createdAt: nowIso })`。**只当前日**。
-    - `ensureCurrentDayDeadline(enterpriseId)`：`withTransaction` + `lockDailySettings(enterpriseId)` → `findDailySettings`；无 → `undefined`（**不写**）；有 → `ensureTodayWithin(tx, enterpriseId, settings, clock.now().toISOString())`。幂等：已有行原样返回（**不覆盖**）。
+    - `ensureCurrentDayDeadline(enterpriseId)`：`withTransaction` + `lockDailySettings(enterpriseId)` → **锁内** `findDailySettings`；无 → `undefined`（**不写**）；有 → **用该锁内 settings 计算 today 一次** → `ensureTodayWithin(tx, enterpriseId, settings, clock.now().toISOString())`。幂等：已有行原样返回（**不覆盖**）。**不得在锁外先算 today / 先读 settings 再进锁**；返回值 `reportDate` 必须是该锁内 today。
     - `changedFields`/`before`/`after`：只含实际变化字段（camelCase 名）；首建 `before:null`、`after` = 全量已存设置（`changedFields` 为全量字段名）；no-op 不写库不审计。
-    - `resolveDeadlineForDate(enterpriseId, reportDate?)`（**D-14**，无 HTTP）：`findDailySettings` 无 → `ApiError(REPORT_DAILY_SETTINGS_NOT_CONFIGURED, 409)`；`today = localDateOf(clock.now(), settings.timezone)`；`reportDate` 缺省 today、显式值以 `isValidCalendarDate` 校验（否则 `ApiError(REPORT_DAILY_INVALID_DATE, 400)`）；`> today` → `ApiError(REPORT_DAILY_INVALID_DATE, 400)`；`== today` → `ensureCurrentDayDeadline(enterpriseId)` 返回该行；`< today` → `findDailyDeadline`，无行抛 `ApiError(REPORT_DAILY_HISTORY_UNAVAILABLE, 409, { details: { reportDate, reason: 'DAILY_DEADLINE_NOT_MATERIALIZED' } })`，有则返回该行（**只读、不补写**）。
+    - `resolveDeadlineForDate(enterpriseId, reportDate?)`（**D-14**，无 HTTP）：**整个流程在一个 `withTransaction` + `lockDailySettings(enterpriseId)` 内**：锁内 `findDailySettings` 无 → `ApiError(REPORT_DAILY_SETTINGS_NOT_CONFIGURED, 409)`；**由锁内 settings 计算 `today = localDateOf(clock.now(), settings.timezone)`**；`reportDate` 缺省 = 锁内 today；显式值以 `isValidCalendarDate` 先验格式（否则 `ApiError(REPORT_DAILY_INVALID_DATE, 400)`），再用锁内 `today` 复验：`> today` → `ApiError(REPORT_DAILY_INVALID_DATE, 400)`；`== today` → **在同一事务内** `ensureTodayWithin(tx, enterpriseId, settings, nowIso)` 并返回该行（**不调用会另开事务的公开 `ensureCurrentDayDeadline`**）；`< today` → `findDailyDeadline`，无行抛 `ApiError(REPORT_DAILY_HISTORY_UNAVAILABLE, 409, { details: { reportDate, reason: 'DAILY_DEADLINE_NOT_MATERIALIZED' } })`，有则返回该行（**只读、不补写**）。**返回的 `deadline.reportDate` 必须等于显式 date 或（缺省时）该锁内 today**——不得拼接「锁前旧 today + 锁内新 settings 的另一天」。
   - 注：`validateAndMergeSettings` 里 `deadlineOrLeadChanged` 是「传入并改变」而不是「合并后不同」——只在请求**实际改变** `deadlineTime` 或 `dueReminderLeadMinutes` 时才用旧设置固化今天（RFC §5.6 `:271`）。
   - 若 `timezone` 和 `deadlineTime` 同请求都改（且无日行）→ 走 `timezoneChanged` 分支、**不**物化（`else if` 已保证；§5.6 `:271` ① / §12 `:713`）。
-  - 同一 `enterpriseId` 并发 PUT 由企业级 advisory lock 串行化；`hasAnyDailyDeadline` 检查与 ensure/upsert 在同一事务。
+  - 同一 `enterpriseId` 并发 PUT 由企业级 advisory lock 串行化（in-memory 由 `withTransaction` 的 async mutex 等价串行）；`hasAnyDailyDeadline` 检查与 ensure/upsert 在同一事务。**`now`/`today` 均在锁内取用**（P2-B）：`updateSettings` 的 `clock.now()` 与 `ensureTodayWithin` 的 today 都在拿到锁后计算，永远不用锁外的旧 now/today。
   - 不要把 `timezone` 变更后的 `deadlineAt` 旧值写回；`daily_deadlines` 一旦写入不可改。
 
 **状态码/错误码汇总（M10-1）**：
@@ -858,12 +859,22 @@ git diff --check
 - 审计 metadata 只含 `changedFields/before/after`，字段名为 camelCase，不含未变更字段。
 - **审计失败语义（P2-2）**：fake audit 的 `record` 抛错时，`updateSettings` **仍 resolve** 返回已保存的设置 DTO；`Logger.error` 被调用一次（含 action/enterpriseId/changedFields 与错误摘要，**不含** settings 字段值）；不向调用方抛错、不重试、不回滚。
 - **`resolveDeadlineForDate`（D-14）**：未配置 → 409 `REPORT_DAILY_SETTINGS_NOT_CONFIGURED`（优先于非法 date）；`date='2026-10-05'`（= today，fake clock）→ 物化并返回当日行（Asia/Tokyo 旧设置 18:00 → `deadlineAt=2026-10-05T09:00:00.000Z`）；今天已存在行 → 原样返回；缺省 date → today；`date='2026-10-04'` 无行 → 409 `REPORT_DAILY_HISTORY_UNAVAILABLE` 且 `details.reason==='DAILY_DEADLINE_NOT_MATERIALIZED'`，**repo 仍无该历史行**（未物化）；`date='2026-10-04'` 已有行 → 返回该行且不写；`date='2026-10-06'`（未来）→ 400 `REPORT_DAILY_INVALID_DATE`；`date='2026-02-30'`/`'2026-13-01'`/缺前导零 → 400 `REPORT_DAILY_INVALID_DATE`。
+- **跨日时区（P2-B 单测）**：fake clock 固定 `2026-10-05T16:30:00Z` 时，`Asia/Shanghai` 的 today=`2026-10-06`、`America/New_York` 的 today=`2026-10-05`（跨日）；锁内以 settings 的 timezone 算 today：`ensureCurrentDayDeadline` 在 Asia/Shanghai settings 下写 `reportDate='2026-10-06'` 的行、在 America/New_York settings 下写 `2026-10-05` 的行（绝不写另一天）；`resolveDeadlineForDate()`（缺省 date）返回行的 `reportDate` 必须等于该 settings 的 today；显式 date 用锁内 today 复验。
 
 #### 4.2.5 内存 repo 单测（`in-memory-report.repository.spec.ts`）
 
 - 构造后 settings/deadlines 为空；`upsertDailySettings` 插入/更新（`createdAt` 更新时不变、`updatedAt` 变）；返回深拷贝（改返回的数组不影响再次读取）；`findDailySettings` 跨企业不可见。
 - `insertDailyDeadlineIfAbsent`：首插返回行；重复插入同 `(enterprise, reportDate)` 返回**旧行**（值不被覆盖）；不同日期/企业独立；`hasAnyDailyDeadline` 按企业。
-- `withTransaction` 回调内调用方法正常；`lockDailySettings` 不抛。
+- `withTransaction` 回调内调用方法正常；`lockDailySettings` 不抛；`withTransaction` 在回调抛错时也释放 mutex（后续事务仍可执行，队列不被毒化）。
+- **P2-A 内存 async mutex 串行化（无锁应复现、有锁满足不变量）**：用 barrier 构造交错——事务 A 在 `withTransaction` 中读到旧 settings 后 `await` barrier（尚未插 deadline），事务 B 并发 `withTransaction`（旧实现 `work(this)` 直通时它会进入、看到无 deadline 并改 timezone）。无 mutex 时 A 恢复后用旧 timezone 插 deadline → 得到「settings 新 + deadline 旧」的坏状态；**有 mutex 时 B 必须先等 A 完成**：断言在 A 释放 barrier 前 B 的回调尚未开始（flag/`await` 检测），且最终态只允许两种合法顺序之一：
+  - A（ensure）先：deadline 用旧 timezone 写入 → B 改 timezone 的 PUT 见 `hasAnyDailyDeadline` → **409、settings 不变**；
+  - B（PUT）先：settings 改新 timezone（当时无 deadline 行）→ A 锁内读新 settings → deadline 用新 timezone 写入，settings 新。
+  **绝不允许** settings.timezone==新 且 deadline.timezone==旧（或 deadline.reportDate 与锁内 today 不一致）。
+- **P2-B 跨日时区并发（内存版；PG 对等见 §4.2.7）**：fake clock `2026-10-05T16:30:00Z`；`Asia/Shanghai` today=`2026-10-06`、`America/New_York` today=`2026-10-05`。并发 `ensureCurrentDayDeadline`/`resolveDeadlineForDate()`（缺省 date）与 `updateSettings({timezone:'America/New_York'})`，以及反向（初始 NY → PUT Asia/Shanghai）：
+  - 若 ensure/resolve 先拿锁 → 按初始时区 today 物化（Asia/Shanghai→`2026-10-06`，反向→`2026-10-05`），返回行 `reportDate` 等于该 today；随后 PUT 改 timezone → 已有行 → 409、settings 不变；
+  - 若 PUT 先 → 改 timezone 成功（无日行）；ensure/resolve 锁内读新 settings → 用新时区 today 物化（`2026-10-05` / 反向 `2026-10-06`）并返回同一天；
+  - **绝不允许**返回的 `deadline.reportDate` 与本次锁内 settings 的 today 不同，或「settings 新 + deadline 旧时区」。
+  - 显式 date 变体：初始 Asia/Shanghai（today=10-06），`resolveDeadlineForDate('2026-10-06')` 与 PUT→NY 并发：resolve 先 → 返回 `2026-10-06`；PUT 先 → 锁内 today=10-05、原 date 变未来 → 400 `REPORT_DAILY_INVALID_DATE`（不得返回另一天行）。反向（初始 NY today=10-05，PUT→Asia/Shanghai，显式 date `2026-10-05`）：PUT 先 → 该 date 变过去 → 只读查找无行 → 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`（**不补写**）；resolve 先 → 返回 `2026-10-05`。
 
 #### 4.2.6 in-memory e2e（`apps/gateway-api/src/report-daily-settings.e2e-spec.ts`，走真实 HTTP + 全局 guard + controller；env 保存/恢复模式照 `presence-status-types.e2e-spec.ts`）
 
@@ -900,6 +911,10 @@ git diff --check
   - `upsertDailySettings` 插入→读回（jsonb 数组/布尔/数值/unicode timezone 一致）；更新（`createdAt` 保留、`updatedAt` 变、数组替换）；`findDailySettings` 跨企业 `undefined`。
   - `insertDailyDeadlineIfAbsent` 首插/重复（旧行不被覆盖，`assert.equal` 全字段）；`findDailyDeadline` 跨企业 undefined；`hasAnyDailyDeadline` 按企业；`withTransaction` 回调抛错 → 回滚（写入不生效）；成功 → 提交；`lockDailySettings` 在事务内不报错。
   - **P2-3 并发不变量（两连接真并发，不能只测 `lockDailySettings` 不抛）**：预置 `daily_settings`（已配置、无 `daily_deadlines`）。连接 A 用 `withTransaction` → `lockDailySettings(ent)` → `insertDailyDeadlineIfAbsent(today 行)`（模拟并发 ensure）后**先不 COMMIT**；连接 B（第二个 Pool client / 第二个 repo·service 实例）调 `updateSettings` 请求改 `timezone`，应阻塞在 `lockDailySettings`（可轮询 `pg_locks`，或确认短延时内 B 未返回）。A COMMIT 后 B 继续 → **必须抛 409**（`ConflictException`）、`findDailySettings().timezone` 及全部字段保持原值、`daily_deadlines` 仍只有旧行。顺序单连接 409 用例继续保留。集成 spec 可显式 `new DailyReportSettingsService(repo, fakeClock, fakeAudit)` 走真实编排（不用 Nest DI）。
+  - **P2-B 跨日时区并发（PG 两连接，与 §4.2.5 对称）**：clock 固定 `2026-10-05T16:30:00Z`（`Asia/Shanghai` today=`2026-10-06`、`America/New_York` today=`2026-10-05`）；用两个共享同一 PG 仓库的 service 实例并发跑 `Promise.all([resolveDeadlineForDate(), updateSettings({timezone:'America/New_York'})])`（无 date 版）与显式 date 版，并重复若干轮以覆盖两种获得锁的顺序。断言：
+    - 无 date：若最终 settings.timezone 仍为 `Asia/Shanghai` → resolve 必须返回 `reportDate='2026-10-06'` 且 update 必须 409；若最终 settings.timezone=`America/New_York` → resolve 必须返回 `reportDate='2026-10-05'` 且其行 `timezone='America/New_York'`。**绝不允许**返回的 `reportDate` 与最终 settings 的锁内 today 不同，或 settings 新时区 + deadline 旧时区。
+    - 显式 date：初始 `Asia/Shanghai`、`resolveDeadlineForDate('2026-10-06')` 与 PUT→`America/New_York` 并发 → 只允许 (a) 返回 `2026-10-06` 且 settings 未变/update 409，或 (b) resolve 400 `REPORT_DAILY_INVALID_DATE`（锁内 today 变为 10-05，原 date 变未来）且 settings 已改。反向（初始 `America/New_York`、显式 `2026-10-05`、PUT→`Asia/Shanghai`）→ 只允许 (a) 返回 `2026-10-05`，或 (b) resolve 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`（该 date 变过去且无行；**不得补写**）；**不得返回另一天**。
+    - 可与 P2-3 一样借 `pg_locks` 确认另一连接确在等待；若并发窗口未落入第二顺序，重复运行覆盖；两顺序都必须出现过（记录轮次）。
   - 时间戳/`date` 类型往返（**P2-1**）：`report_date` 读出严格等写入的 `YYYY-MM-DD` 字符串（如 `2026-10-05`），`timestamptz` 返回 ISO UTC；**在 `TZ=Asia/Shanghai` 下再跑/再断言一次仍不得少一天**（`report_date::text` 或 1082 type parser 生效的证据）；若用默认 Date 解析会出现 `2026-10-04`，必须红。
 - 必须实际执行（`RUN_POSTGRES_INTEGRATION=true`）；skip 不算绿（§4.1）。
 
@@ -922,13 +937,15 @@ git diff --check
 - [ ] **P1-1 漏改断言已翻**：`platform-api.e2e-spec.ts:349` 的 `not.toContain('report')` 已删，改 active / 3 个日报权限 / 无 weekly / menus `[]` 断言；`pnpm test:e2e` 绿。
 - [ ] **P2-1 非 UTC 日期往返**：report 集成 spec 在 `TZ=Asia/Shanghai` 下真跑（不是仅 UTC）；记录结果且 `report_date` 未少一天。
 - [ ] **P2-3 并发用例真跑**：两连接并发（A 持锁插 deadline → B 改时区 → A commit → B 409 且无字段变化）用例在 `test:db` 输出里 passed。
+- [ ] **P2-A 内存事务互斥**：in-memory barrier 并发交错单测 passed——证明无锁会复现「settings 新 + deadline 旧」、有锁后第二个事务等待且最终只允许两种合法顺序（不是只断言 `lockDailySettings` 不抛）。
+- [ ] **P2-B 锁内重算日期**：跨日时区并发用例（Asia/Shanghai ↔ America/New_York 双向，含显式 date 变体）在内存与 PG 均 passed；断言返回的 `deadline.reportDate` 等于锁内 today / 请求 date，无「settings 新时区 + deadline 旧时区」。
 - [ ] `pnpm verify` 的 `check:repo`（evidence/doc-refs 等）全绿；verification-log 条目有 `Validation` 小节 + 命令/结果。
 - [ ] 未提前实现 M10-2+ / UI（`git diff --stat` 对照 §3 清单）；未改 forms/presence/notification/platform 源码。
 - [ ] security-reviewer 结论记录（通过项 + 任何修复）。
 
 ### 4.4 security-reviewer 核查表（合并前，逐条打勾）
 
-按 §0.6 的 12 条：权限面与 seed；OR guard 矩阵；租户/入参白名单；敏感表字段与不暴露；Nx 例外与依赖边界；时区/日期 ICU 与不可信输入；配置门控/时区锁定/仅当日物化；事务与 advisory lock（含 P2-3 两连接并发用例）；审计最小 metadata 与**审计失败 best-effort 缺口接受（D-9/P2-2）**；错误信封无内部信息；安全基线 §5.3/§16 同变更更新且端口扩面明确留待 M10-4；范围未越界。另核：所有构造注入显式 `@Inject`（esbuild 陷阱）不导致 500；`REPORT_CLOCK` 只在服务端；`report.daily.settings.update` 不落字段值；P1-1 的 `platform-api.e2e-spec.ts` 翻转已改且绿；`null` 不被 DTO 当缺省。
+按 §0.6 的 12 条：权限面与 seed；OR guard 矩阵；租户/入参白名单；敏感表字段与不暴露；Nx 例外与依赖边界；时区/日期 ICU 与不可信输入；配置门控/时区锁定/仅当日物化；事务与 advisory lock（含 P2-3 两连接并发用例）、in-memory async mutex（P2-A）与锁内重算 today（P2-B）；审计最小 metadata 与**审计失败 best-effort 缺口接受（D-9/P2-2）**；错误信封无内部信息；安全基线 §5.3/§16 同变更更新且端口扩面明确留待 M10-4；范围未越界。另核：所有构造注入显式 `@Inject`（esbuild 陷阱）不导致 500；`REPORT_CLOCK` 只在服务端；`report.daily.settings.update` 不落字段值；P1-1 的 `platform-api.e2e-spec.ts` 翻转已改且绿；`null` 不被 DTO 当缺省。
 
 ## 5. 退出标准
 
@@ -936,11 +953,11 @@ git diff --check
 - [ ] **seed**：`db:setup` 后 admin 自动拥有 3 个日报权限（`grantRolePermissions` 不改）；`report:weekly:*` 不在 `platformSeedPermissions`；`seed-data.spec.ts` 翻转通过（保留派生精确清单，不硬编码）；**P1-1**：`platform-api.e2e-spec.ts` 的 module-manifests 断言已翻转为 report `active` / 3 日报权限 / 无 weekly / `menus:[]` 且绿（`approval` 仍不返回）。
 - [ ] **模块装配**：`modules/report/api` 新包可 typecheck/lint/build；`ReportModule` 已进 `GatewayModule`；`@work/report-api` path/gateway 依赖/lockfile 更新；`eslint.config.mjs` 只做 `scope:report → scope:platform` 唯一例外且负例可验证；无其他模块 import。
 - [ ] **schema**：`0000_init_report.sql` 建 9 张业务表 + helper（D-7）+ 全部唯一/FK/CHECK/索引（§2.3 名称冻结）；`runReportMigrations()` 建 `report.schema_migrations`；`db:migrate:report` 与 `db:setup` 顺序（notification 之后、seed 之前）；重跑幂等；**迁移不 seed 任何业务行**；无跨 schema FK。
-- [ ] **repo/UoW**：in-memory 与 postgres 双实现实现 §2.4 的 settings/deadline 方法且行为一致；`withTransaction`/`lockDailySettings` 正确；PG 集成 spec 真跑（非 skip）通过；`test:db` 脚本含 report 文件；**P2-1** `report_date` 以 `text` 往返且在 `TZ=Asia/Shanghai` 下不少一天；**P2-3** 两连接并发（A 持锁插 deadline → B 改时区 → A commit → B 409 且无字段变化）用例真跑通过。
+- [ ] **repo/UoW**：in-memory 与 postgres 双实现实现 §2.4 的 settings/deadline 方法且行为一致；`withTransaction`/`lockDailySettings` 正确；PG 集成 spec 真跑（非 skip）通过；`test:db` 脚本含 report 文件；**P2-1** `report_date` 以 `text` 往返且在 `TZ=Asia/Shanghai` 下不少一天；**P2-3** 两连接并发（A 持锁插 deadline → B 改时区 → A commit → B 409 且无字段变化）用例真跑通过；**P2-A** in-memory `withTransaction` 以 async mutex 串行化（barrier 交错单测证明，不是 `work(this)` 直通）；**P2-B** 跨日时区并发在 PG 与内存都只有两种合法顺序且 `deadline.reportDate` 与锁内 today/请求 date 一致。
 - [ ] **时间与工作日**：§2.5 的纯函数（`Intl`/ICU compatibility）与时区校验落地；America/New_York DST 边界/23h/25h/due clamp/工作日优先级断言全绿；不依赖机器本地时区。
 - [ ] **settings API**：`GET/PUT /api/report/daily/settings` 落地（`@Controller('report/daily')`）；GET 用 `ReportDailySettingsReadGuard`（view OR manage）且无 `@RequirePermissions`；PUT manage；未配置 GET 200 `configured:false` 默认值不落库；首次 PUT 必须带合法 IANA timezone、创建行且不物化；未配置不写 `daily_deadlines`；仅当前业务日 ensure（`ensureCurrentDayDeadline`）且幂等；时区冻结（有日行 → 409，不改字段）、时区不变改 deadline/lead 先按旧设置固化今日、同请求 tz+deadline 不按旧设置物化、仅改开关/工作日/例外不触发固化；语义校验 400 `REPORT_DAILY_SETTINGS_INVALID`；**P1-2**：DTO 用 `@ValidateIf(value !== undefined)`，任意字段 `null` → 400 且不落库/不当缺省；错误信封/traceId 正常。
 - [ ] **审计**：每次有变更的 PUT 一条 `report.daily.settings.update`（changedFields/before/after 最小 metadata）；首建/更新都写；no-op / 400 / 403 不写成功审计；**审计写失败按 D-9（P2-2）**：catch + 结构化 ERROR 日志、仍返回 200、缺口显式接受（不重试/不建 outbox），不得 500、不得静默吞掉。
-- [ ] **日期读规则**：`resolveDeadlineForDate`（D-14）落地并有单测：未配置 409 优先、today ensure、过去有行只读返回、过去无行 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`（不补写）、未来/非法日期 400；M10-2/3 端点直接复用。
+- [ ] **日期读规则**：`resolveDeadlineForDate`（D-14）落地并有单测：未配置 409 优先、today ensure、过去有行只读返回、过去无行 409 `REPORT_DAILY_HISTORY_UNAVAILABLE`（不补写）、未来/非法日期 400；**整个「拿锁 → 读 settings → 算 today → 校验/ensure」在同一 `withTransaction`+`lockDailySettings` 内、基于锁内 settings 重算 today**（§2.6/§4.2.5/§4.2.7 并发用例通过）；M10-2/3 端点直接复用。
 - [ ] **测试**：§4.2 全部断言覆盖；`pnpm verify` 全绿；`pnpm verify:full` 在真 PG 上全绿（report 集成 spec 实际执行，计数写入 verification-log）；**另在 `TZ=Asia/Shanghai` 跑 report 集成 spec 记录 P2-1 证据**；`db:setup` clean 证据；`pnpm doc-refs`、`git diff --check` 通过；必要时 `docker:build`。
 - [ ] **文档**：§7 全部更新；`security-baseline` 同变更更新并通过 **security-reviewer**（§4.4 逐条）；无未关闭 High/Major。
 - [ ] **范围**：只改 §3 清单；未实现 M10-2+ 功能/UI；`report:weekly` 未激活；forms/presence/notification/platform-contract 未动（除 seed spec 与 platform-api.e2e-spec.ts 的断言翻转）；未顺手修 M9 follow-up。
