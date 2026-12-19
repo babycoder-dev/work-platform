@@ -25,7 +25,7 @@
 | UI 收口切片（M8 前）        | 地基三屏照设计稿像素级还原 + 设计还原度门禁                                                             | Done        | UI-1→UI-2/UI-3→UI-4 已交付；线性图标集 + Card/StatCard + 登录/外壳/工作台还原 + A 类门禁过；门禁纳入 development-workflow §7                                                  |
 | M8 人员 / 组织 / 档案       | 以人为中心的组织管理基座                                                                                | Done        | 部门管理 + 档案读写（写收口 + `profile` 写授权）+ 首登向导 + `profile.updated` 通知 + 近况记录 + 人页聚合已交付，门禁就绪；照片 / 重字段编辑 / 固定字段管理写 UI 结转后续切片 |
 | M9 在位状态 v2              | 在位作为人员管理切面，UX 一体                                                                           | Done        | **M9-1..M9-5 全部 Done**：状态字典 + 自助登记 v2（forms 泛化）+ 看板实时化 + web v2 + Excel 导出 + M9-5 交付验证通过；M9 整段退出；下一步 M10 日报（M10-0 RFC Accepted 2026-12-19，按 RFC §13 开 M10-1）。详见 verification-log `M9-5 Presence v2 Delivery Verification`                                                                                   |
-| M10 日报                    | 组织层级汇总与数据范围                                                                                  | Pending     | 依赖 M6/M7                                                                                                                                                                    |
+| M10 日报                    | 组织层级汇总与数据范围                                                                                  | In Progress | M10-0 RFC Accepted（`96c9406`，2026-12-19）；M10-1 任务包评审通过（PR #59 → `9664456`，2026-12-19），实现待开工；M6/M7 已就绪、M9 已关闭                                                                                                                                                                    |
 | M11 审批工作流              | 流程类业务 + 跨模块事件                                                                                 | Pending     | 简单串签流 + 节点通知 + 联动在位                                                                                                                                              |
 | vNext（M12–M19）            | 事件基建 → IM → Agent 基座 → 任务/日历/会议室 → 多维表格 → 自动化+Agent v2（双轨序列）                  | Pending     | 2026-07 由 ADR-0006 重定义并激活规划；周报/桌面端/内网交付强化进 M20+ 预留桶；**M12-1 outbox 写入侧任务包 + ADR-0007 已就绪（独立评审全落修，待实现）**                       |
 
@@ -213,7 +213,9 @@ M9: 在位状态 v2（RFC docs/rfc/m9-presence-v2.md，2026-07-01 Accepted）—
   └ M12 可靠事件与多进程基建（vNext 起点）本次明确不提前启动：ADR-0006 已声明 vNext 与 M10/M11
     并行、互不阻塞，提前启动等于为当前不存在的规模问题做重投入
   └ 2026-12-19：M10-0 RFC 已 Accepted（PR #52，`96c9406`，`docs/rfc/m10-daily-report.md`）；
-    P-1 ～ P-15 全部按推荐口径拍板；M9-5 已关闭 M9，下一步按 RFC §13 开 M10-1 任务包
+    P-1 ～ P-15 全部按推荐口径拍板；M9-5 已关闭 M9
+  └ 2026-12-19：M10-1 任务包评审通过并合并（PR #59 → `9664456`，`docs/tasks/m10-1-report-foundation.md`）；
+    下一步按任务包实施 M10-1（report 后端骨架与数据地基，安全敏感：合并前 security-reviewer）
 
 2026-10-05 已结算：本地 main 对齐 origin/main（`e515966`）；M9-3b → PR #39（已合并 `b45d319`）；
   仓库整理 → PR #40（已合并 `0ac99d3`）；证据见 verification-log「M9 Close-out and Repository Alignment」
