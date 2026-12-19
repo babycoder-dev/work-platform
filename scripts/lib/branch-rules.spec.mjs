@@ -34,4 +34,10 @@ describe('assess', () => {
   it('detached HEAD（CI）一律放行', () => {
     expect(assess({ branch: 'HEAD', detached: true, dirty: true, ahead: 5 })).toEqual([]);
   });
+
+  it('git 不可用 → 报错，不能当成 detached HEAD 静默放行', () => {
+    const problems = assess({ gitError: 'spawnSync git EPERM' });
+    expect(problems.join()).toContain('git 不可用');
+    expect(problems.join()).toContain('EPERM');
+  });
 });
