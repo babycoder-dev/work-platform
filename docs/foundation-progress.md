@@ -24,7 +24,7 @@
 | M7 通知 + 定时任务调度      | 自研站内通知 + 调度                                                                                     | Done        | 通知（落库/已读未读/事件驱动生成/接收人可配）+ 调度基建 + SSE + 前端铃铛/卡片/触发点配置 UI 已交付，门禁就绪                                                                  |
 | UI 收口切片（M8 前）        | 地基三屏照设计稿像素级还原 + 设计还原度门禁                                                             | Done        | UI-1→UI-2/UI-3→UI-4 已交付；线性图标集 + Card/StatCard + 登录/外壳/工作台还原 + A 类门禁过；门禁纳入 development-workflow §7                                                  |
 | M8 人员 / 组织 / 档案       | 以人为中心的组织管理基座                                                                                | Done        | 部门管理 + 档案读写（写收口 + `profile` 写授权）+ 首登向导 + `profile.updated` 通知 + 近况记录 + 人页聚合已交付，门禁就绪；照片 / 重字段编辑 / 固定字段管理写 UI 结转后续切片 |
-| M9 在位状态 v2              | 在位作为人员管理切面，UX 一体                                                                           | In Progress | M9-3b 已合并（PR #39 → `b45d319`，M9-3a web 回归窗口已关闭）；M9-4 已合并（PR #54 → `a1ff497`，2026-12-19；`write-excel-file@4.1.20` 已锁版）；剩 M9-5 交付验证                                                                                   |
+| M9 在位状态 v2              | 在位作为人员管理切面，UX 一体                                                                           | Done        | **M9-1..M9-5 全部 Done**：状态字典 + 自助登记 v2（forms 泛化）+ 看板实时化 + web v2 + Excel 导出 + M9-5 交付验证通过；M9 整段退出；下一步 M10 日报（M10-0 RFC Accepted 2026-12-19，按 RFC §13 开 M10-1）。详见 verification-log `M9-5 Presence v2 Delivery Verification`                                                                                   |
 | M10 日报                    | 组织层级汇总与数据范围                                                                                  | Pending     | 依赖 M6/M7                                                                                                                                                                    |
 | M11 审批工作流              | 流程类业务 + 跨模块事件                                                                                 | Pending     | 简单串签流 + 节点通知 + 联动在位                                                                                                                                              |
 | vNext（M12–M19）            | 事件基建 → IM → Agent 基座 → 任务/日历/会议室 → 多维表格 → 自动化+Agent v2（双轨序列）                  | Pending     | 2026-07 由 ADR-0006 重定义并激活规划；周报/桌面端/内网交付强化进 M20+ 预留桶；**M12-1 outbox 写入侧任务包 + ADR-0007 已就绪（独立评审全落修，待实现）**                       |
@@ -192,7 +192,7 @@ UI 收口切片（M8 前，地基三屏像素级还原 + 还原度门禁）—�
 M8: 人员 / 组织 / 档案 —— 已退出（2026-06-28）
   └ M8-1 ~ M8-6 全部 Done；交付证据见 verification-log「M8-6 People / Org / Profile Delivery Verification」
   └ 照片下载、file/image/employee 重字段编辑、固定字段管理写 UI 显式结转后续切片
-M9: 在位状态 v2（RFC docs/rfc/m9-presence-v2.md，2026-07-01 Accepted）—— 收尾中
+M9: 在位状态 v2（RFC docs/rfc/m9-presence-v2.md，2026-07-01 Accepted）—— 已退出（2026-12-19）
   └ 切片 M9-1 状态字典后端 → M9-2 登记 v2 + forms 泛化 → M9-3a 看板实时化后端 → M9-3b web v2 → M9-4 导出 → M9-5 交付验证
   └ M9-1 已完成：PR #31 合并（`85ea16d`），security-reviewer 独立二审通过（八条关注点全过、无越界）
   └ M9-2 已完成：激活 forms presence 槽位、补 subject 范围门与按 id 读、presence 经出站端口和
@@ -203,17 +203,17 @@ M9: 在位状态 v2（RFC docs/rfc/m9-presence-v2.md，2026-07-01 Accepted）—
     2026-12-19 依赖复审后已精确锁版 write-excel-file@4.1.20（完整闭包 39 包，含 archiver-node@9.0.1 →
     readdir-glob@4.0.0；新增闭包 audit 0 告警、许可 MIT/Apache-2.0/BSD-3-Clause/BlueOak-1.0.0，Node 22 基准通过）；
     记录门按 M9 RFC §9-C / `forms:record:view`（§13 已加 2026-12-19 勘误）；security-reviewer LGTM
-  └ M9-5（交付验证）Pending：M9 整段退出的门禁（M9-4 完成后开工）
+  └ M9-5（交付验证）Done：2026-12-19 完成（verify / verify:full 等价分段门禁 + 假绿核查 + S1–S9 真实浏览器 smoke + RFC 对账 + 文档总同步）；详见 verification-log `M9-5 Presence v2 Delivery Verification`
 
 下一棒（2026-10-05 产品负责人拍板）：
-  └ M9-5 关闭 M9 后进入 M10 日报。该顺序本就是 ADR-0005 既定序列，且 ADR-0006「决策」1 明写
+  └ M9 已关闭（M9-5 交付验证通过），下一步进入 M10 日报。该顺序本就是 ADR-0005 既定序列，且 ADR-0006「决策」1 明写
     "现有 M9（进行中）→ M10 日报 → M11 审批不动"，故本次拍板不产生新的 ADR/RFC 变更
   └ 选它的理由：forms / notification / scheduler / 数据范围四条基建至今唯一真实消费者是 presence；
     日报的逐级汇总会把它们同时拉进真实负载，是给"平台抽象是否成立"补第二个数据点成本最低的切片
   └ M12 可靠事件与多进程基建（vNext 起点）本次明确不提前启动：ADR-0006 已声明 vNext 与 M10/M11
     并行、互不阻塞，提前启动等于为当前不存在的规模问题做重投入
   └ 2026-12-19：M10-0 RFC 已 Accepted（PR #52，`96c9406`，`docs/rfc/m10-daily-report.md`）；
-    P-1 ～ P-15 全部按推荐口径拍板；M10 实施依赖 M9-5 关闭 M9，之后按 RFC §13 开 M10-1 任务包
+    P-1 ～ P-15 全部按推荐口径拍板；M9-5 已关闭 M9，下一步按 RFC §13 开 M10-1 任务包
 
 2026-10-05 已结算：本地 main 对齐 origin/main（`e515966`）；M9-3b → PR #39（已合并 `b45d319`）；
   仓库整理 → PR #40（已合并 `0ac99d3`）；证据见 verification-log「M9 Close-out and Repository Alignment」
@@ -352,7 +352,7 @@ M8 整段退出；下一步进入 M9 在位状态 v2。照片 / 重字段编辑 
 | M9-3a | 看板实时化后端（§7.5 收口）   | Done        | 2026-07-15 合并（PR #33，`e515966`）：getBoard 名册 LEFT JOIN 活跃离岗记录（无记录=在岗缺省）+ `PlatformEmployeeLookupPort.listEmployeesByScope` + 实时部门过滤 + `PresenceBoardEntryDto` statusLabel + 条件化 seed；security-baseline §8.2/§16 已扩。发布窗口已由 M9-3b 合并关闭。 |
 | M9-3b | web v2（presence + platform） | Done        | 2026-10-05 合并（PR #39，`b45d319`）：看板 v2 消费 `PresenceBoardEntryDto`（label 驱动、在岗缺省行）+ 自助登记 v2（字典驱动 + 动态轻字段表单 + 本人信息块零 HTTP）+ 状态字典管理页（菜单 uuid 106）+ `PresenceSection` 语义迁移（record:null→在岗缺省、hidden 不迁移）+ 解除 web skip spec；唯一后端增点 = `getEmployeeStatus` 附 `statusLabel?`；三页 L2 验收完成；Codex 自动审查 1 条 P1 已修。详见 verification-log `M9 Close-out and Repository Alignment`。 |
 | M9-4  | Excel 导出                    | Done        | **PR #54 已合并（`a1ff497`，2026-12-19）**；任务包评审通过（PR #51，2026-12-19）。2026-12-19 依赖复审后精确锁版 `write-excel-file@4.1.20`（39 包闭包，含 `archiver-node@9.0.1` → `readdir-glob@4.0.0`；`fflate@0.8.4` 为测试 devDependency）：presence api 同步生成 xlsx + 可选基础列 + forms 列逐 subject 记录门 + 导出审计 + 64 MiB 聚合载荷预算（另限 10,000 行 / 100 动态列 / 500,000 数据区单元格）；Node 22 四场景基准通过（10k 近预算 62.00 MiB 场景中位 2.07s、RSS 增量 94.3 MiB）。security-reviewer LGTM；B 类截图/结论与验收证据见 verification-log `M9-4 Presence Board Excel Export` |
-| M9-5  | 交付验证                      | Pending     | 类比 M8-6：verify(:full)/docker + 假绿核查 + smoke + RFC §14/§15 对账 + 文档总同步                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| M9-5  | 交付验证                      | Done        | 2026-12-19 完成（分支 `chore/m9-5-delivery-verification`）：verify / verify:full 等价分段门禁 + 假绿核查 + 真实 Chrome S1–S9 smoke + RFC §14/§15/§16/§17/§18 对账 + 文档总同步；security 四切片复核无未关闭 Major；M9 整段退出。详见 verification-log `M9-5 Presence v2 Delivery Verification`                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 ## 7. 当前阻塞项
 
@@ -439,10 +439,10 @@ M8 整段退出；下一步进入 M9 在位状态 v2。照片 / 重字段编辑 
 
 | 项                                                                                                 | 状态    | 处理                                                                                                                                                                                                                       |
 | -------------------------------------------------------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Docs follow-up] `docs/security-baseline.md` §5.3 仍写「`presence/board` 看板仍按在位记录的部门快照过滤」 | Pending | 与 M9-3a 已收口的「按实时名册部门过滤」事实不符；M9-4 只在 §5.3 追加导出条款、不顺手改该旧句，另立文档修订。                                                                                                                |
+| [Docs follow-up] `docs/security-baseline.md` §5.3 仍写「`presence/board` 看板仍按在位记录的部门快照过滤」 | Done | **M9-5 已校正**：§5.3 改为 M9-3a 起按服务端 resolve 的实时员工名册部门过滤（记录快照仅审计 / 历史），M9-4 导出同源。                                                                                                                |
 | [Quality follow-up] `presence.status_records.remark` 登记路径无长度上限                           | Pending | M4 既有；导出 10,000 行 / 64 MiB 上限不能替代登记侧约束，后续单独评估截断/长度上限与迁移兼容。                                                                                                                             |
 | [Export follow-up] 逐 forms 字段选择、导出预设/持久化、模板/异步大导出/附件下载                   | Pending | RFC 的后做项，本切片不做（M9-4 仅基础可读表格 + 全部授权动态列 + 同步下载）。                                                                                                                                              |
-| [Docs follow-up] `docs/research/README.md:42` 的 M9-4 索引摘要仍写「推荐 `write-excel-file@4.1.1`」 | Pending | 2026-12-19 已在研究报告末尾追加补充复审 addendum 并更新任务包；该索引未改，后续文档收口时同步为「补充复审 / 已确认首选库族；精确版本实施前复审锁定为 `write-excel-file@4.1.20`」。 |
+| [Docs follow-up] `docs/research/README.md:42` 的 M9-4 索引摘要仍写「推荐 `write-excel-file@4.1.1`」 | Done | **M9-5 已校正**：同步为 2026-12-19 补充复审结论——首选库族 `write-excel-file`（4.1.x），精确锁版 `write-excel-file@4.1.20`；旧 4.1.1 结论不沿用。 |
 | [UI follow-up] 共享 `@work/ui` Modal 缺 `aria-modal` / `aria-labelledby` / 焦点管理              | Pending | 既有组件问题，M9-4 导出 Modal 继承同一实现；本切片不改共享组件，后续统一在 `@work/ui` 补无障碍属性与焦点回填/圈禁。                                                                                                         |
 | [Export follow-up] 同步导出无并发 / 限流闸                                                         | Pending | 单次请求先受 64 MiB 聚合文本预算约束；并发导出（同一进程多请求同时物化 / 渲染）尚无限流或信号量，后续评估按用户/租户的限流与并发闸。                                                                                           |
 | [Export follow-up] 预检与 `listActiveRecords` 非同一事务快照（TOCTOU）                             | Pending | `sumActiveRecordTextBytes` 预检与 `listActiveRecords` 是两条同过滤条件的独立查询；极端并发写入下预检可能瞬时低估，但取行后的 `measureBasePayloadBytes` 仍会 413 且不生成 xlsx / 成功审计（当前可接受残余）。后续评估一致性快照读。 |

@@ -39,4 +39,4 @@
 
 | 报告 | 服务的切片 | 结论 |
 | --- | --- | --- |
-| `xlsx-dependency-evaluation.md` | M9-4（在位看板 Excel 导出） | 推荐 `write-excel-file@4.1.1`（MIT、单一运行时依赖）；`xlsx@0.18.5` 因命中 CVE 不通过；与 RFC §5.4 的 exceljs 预设存在偏差声明，落地前须在 M9-4 任务包记录并评审确认 |
+| `xlsx-dependency-evaluation.md` | M9-4（在位看板 Excel 导出） | 2026-12-19 补充复审：首选库族 `write-excel-file`（4.1.x），精确锁版 `write-excel-file@4.1.20`；旧 4.1.1 结论不沿用（`xlsx@0.18.5` 因命中 CVE 不通过） |

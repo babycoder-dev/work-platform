@@ -3,6 +3,8 @@
 适用：M4 在位管理 MVP 本地端到端验证。可重跑。
 首次引用：`docs/verification-log.md` 的 `M4-4 Presence MVP Delivery Verification` 章节。
 
+> **M9 适用性**：M9 在位状态 v2 的 smoke 以 `docs/tasks/m9-5-delivery-verification.md`（§4.2.3）为准；本 runbook §7 的六步是 M4 旧 enum UI，不作为 M9 smoke。§1–§6 / §8 的 bring-up 与 28P01 故障树仍适用。
+
 ## 1. 前置条件
 
 - Windows + PowerShell（项目主开发环境）。
