@@ -78,7 +78,7 @@ No OOM and no trigger-line breach (10 s single run / 256 MiB RSS delta); the nea
 **Follow-ups**
 
 - Recorded in `docs/foundation-progress.md` §7.8: security-baseline §5.3 stale snapshot sentence (not touched), `presence.status_records.remark` registration-side length limit, export later-phase items (per-field selection / presets / templates / async / attachments), and `docs/research/README.md:42` stale 4.1.1 index summary.
-- PR #54 is open and M9-4 stays **In Progress** until merge; M9-5 remains the next slice.
+- Merge closeout (2026-12-19): PR #54 was merged as `a1ff497`; M9-4 is **Done** and M9-5 delivery verification is the next slice.
 
 ## 2026-12-19
 
