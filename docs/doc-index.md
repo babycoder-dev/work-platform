@@ -261,6 +261,7 @@ RFC: M1 Platform Core 持久化的 schema、迁移、seed、session、测试方�
 - M9-4 Excel 导出任务包：`docs/tasks/m9-4-presence-excel-export.md`（**已合并：PR #54 → `a1ff497`（2026-12-19）**；任务包 PR #51 → `260ad1f`。presence api 后端同步生成 xlsx + 可选基础列 + forms 逐 subject 记录门 + 导出审计 + 64 MiB 聚合载荷预算 + 前端导出入口；xlsx 2026-12-19 依赖复审后精确锁版 `write-excel-file@4.1.20`（39 包闭包，回退备选 exceljs 4.4.0）；记录门口径按 M9 RFC §9-C / `forms:record:view`，§13 已加 2026-12-19 勘误；security-reviewer LGTM）
 - M9-5 交付验证任务包：`docs/tasks/m9-5-delivery-verification.md`（**2026-12-19 交付验证完成**：全量门禁 + 假绿核查 + 真实 Chrome S1–S9 浏览器 smoke + RFC §14/§15/§16/§17/§18 对账 + 文档同步；security 四切片复核无未关闭 Major；M9 整段 Done，下一步 M10；详见 verification-log `M9-5 Presence v2 Delivery Verification`）
 - M10-0 日报 RFC：`docs/rfc/m10-daily-report.md`（**Accepted 2026-12-19**：PR #52 → `96c9406`；两轮独立评审 + P-1 ～ P-15 按推荐口径拍板；依赖 M6/M7/M9-5，M9 关闭后按 §13 启动 M10-1）
+- M10-1 日报后端骨架与数据地基任务包：`docs/tasks/m10-1-report-foundation.md`（**评审通过 2026-12-19，实现待开工**：PR #59 → `9664456`；report contract 补 DTO/events/permissions/manifest + `report.*` 9 表首次迁移 + `schema_migrations` + 双 repo + settings/deadline 模型 + 权限/seed + gateway 装配；安全敏感，合并前须 security-reviewer；无 UI）
 - vNext 技术路线图 ADR：`docs/adr/0006-vnext-roadmap.md`（M12–M19 双轨序列、开源接入三姿态、
   子 ADR 立项、constitution §1 前提修正；2026-07-07 增补拍板 = LLM 改线上 API 为主通道；
   设计规格 `docs/superpowers/specs/2026-07-05-vnext-roadmap-design.md`，两轮独立评审已落修）
