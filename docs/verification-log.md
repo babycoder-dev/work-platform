@@ -2,6 +2,25 @@
 
 ## 2026-12-19
 
+### M9-4 Task Package and M10-0 RFC Reviews and Decisions
+
+**Change set**
+
+- Landed the reviewed M9-4 task package via PR #51 (`260ad1f`): `docs/tasks/m9-4-presence-excel-export.md`; a dated addendum to `docs/research/xlsx-dependency-evaluation.md`; and an explicit 2026-12-19 erratum in `docs/rfc/m9-presence-v2.md` §13 fixing the record gate to `forms:record:view` + slot `dataType` scope (`forms:presence-definition:view` is definition-template only, per §9-C and `FormsService.getRecordById`).
+- Recorded the 2026-12-19 decision: `write-excel-file` 4.1.x is the preferred xlsx library family (>=4.1.18, latest 4.1.20 at decision time) but must pass a refreshed dependency review and exact-version pin before install; fallback is `exceljs@4.4.0`. The outdated 4.1.1 evidence is not used as current approval.
+- Landed the M10-0 RFC via PR #52 (`96c9406`): `docs/rfc/m10-daily-report.md`; two independent review rounds (plus Codex automated review passes) completed; product owner accepted P-1..P-15 per recommendation; final status **Accepted** (2026-12-19). M10 implementation remains gated on M9-5 closing M9.
+- Registered both documents in `docs/doc-index.md` and updated `docs/foundation-progress.md` (M9-4 in progress; M10-0 RFC accepted; M9 `getBoard` default-record follow-up).
+
+**Validation**
+
+- `gh pr checks 51` (before merge): pass — verify, docker-build and GitGuardian Security Checks all green.
+- `gh pr checks 52` (before merge): pass — verify, docker-build and GitGuardian Security Checks all green.
+- `node scripts/check-doc-refs.mjs`: pass — 92 files, no dangling pointers.
+- `pnpm check:repo`: pass — fidelity, evidence form, goal, skills, doc-refs and branch gate.
+- Independent review: first-round reviewer on M10 (`m10-0-reviewer`) and second-round reviewer (`m10-0-reviewer-2`, conclusion "建议 Accepted") plus M9-4 reviewer (`m9-4-reviewer`) — all findings addressed before merge.
+
+## 2026-12-19
+
 ### Agent Gate Fail-Loud Fix and M9 Status Board Stale Wording
 
 **Change set**
